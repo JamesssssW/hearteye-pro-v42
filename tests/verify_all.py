@@ -57,9 +57,27 @@ def load_futu_py_module(mock_ohlcv=None, chart_period="K_3M", security_fail=Fals
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id == "range":
                 raise AssertionError("Futu Python sandbox forbids range()! Use while loops.")
+            if isinstance(node.func, ast.Name) and node.func.id == "Security":
+                for arg in node.args:
+                    assert isinstance(arg, (ast.Constant, ast.Attribute)), f"Security arg must be literal/BarType (line {node.lineno})"
+                for kw in node.keywords:
+                    assert isinstance(kw.value, (ast.Constant, ast.Attribute)), f"Security kwarg must be literal/BarType (line {node.lineno})"
             for kw in node.keywords:
                 if kw.arg == "key":
                     raise AssertionError("Futu static checker rejects key= keyword arg!")
+
+    # Verify all plot/plot_fillcolor/plot_icon/plot_text calls are direct children of if __name__ == '__main__'
+    top_plot_ids = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.If):
+            for sub in stmt.body:
+                if isinstance(sub, ast.Expr) and isinstance(sub.value, ast.Call) and isinstance(sub.value.func, ast.Name):
+                    if sub.value.func.id in ("plot", "plot_fillcolor", "plot_icon", "plot_text"):
+                        top_plot_ids.add(id(sub.value))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in ("plot", "plot_fillcolor", "plot_icon", "plot_text"):
+                assert id(node) in top_plot_ids, f"plot* must be at direct top-level of __main__ (line {node.lineno})"
 
     indicators = []
     plots = []
@@ -360,7 +378,8 @@ def test_python_engine_core_behaviors() -> None:
     compute = env["compute_hearteye_v42"]
     assert 35 <= len(plots) <= 50, f"Expected <=50 plots (got {len(plots)})"
     assert 35 <= len(plots_fb) <= 50, f"Fallback 1m plot count unexpected: {len(plots_fb)}"
-    assert all(nm != "ORBHigh" for _, nm, _, _ in plots_day), "ORB must auto-hide on Daily chart!"
+    orb_day_plots = [kw for _, nm, _, kw in plots_day if nm == "ORBHigh"]
+    assert len(orb_day_plots) == 1 and all(col == (0, 0, 0, 0) for col in orb_day_plots[0]["color"].values), "ORB must be transparent on Daily chart!"
 
     # A. L1-L4 & 3 line styles + reversal + shield + heart
     O, H, L, C, V = [], [], [], [], []

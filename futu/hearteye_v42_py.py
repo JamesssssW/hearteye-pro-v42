@@ -381,7 +381,28 @@ def _fetch_htf_ohlc(bar_type, n):
     if bar_type is None or n <= 0:
         return None
     try:
-        sec = Security(bar_type=bar_type)
+        if bar_type == BarType.K_1M:
+            sec = Security(bar_type=BarType.K_1M)
+        elif bar_type == BarType.K_3M:
+            sec = Security(bar_type=BarType.K_3M)
+        elif bar_type == BarType.K_5M:
+            sec = Security(bar_type=BarType.K_5M)
+        elif bar_type == BarType.K_15M:
+            sec = Security(bar_type=BarType.K_15M)
+        elif bar_type == BarType.K_30M:
+            sec = Security(bar_type=BarType.K_30M)
+        elif bar_type == BarType.K_60M:
+            sec = Security(bar_type=BarType.K_60M)
+        elif bar_type == BarType.K_240M:
+            sec = Security(bar_type=BarType.K_240M)
+        elif bar_type == BarType.K_DAY:
+            sec = Security(bar_type=BarType.K_DAY)
+        elif bar_type == BarType.K_WEEK:
+            sec = Security(bar_type=BarType.K_WEEK)
+        elif bar_type == BarType.K_MON:
+            sec = Security(bar_type=BarType.K_MON)
+        else:
+            return None
         ho = _to_num_list(sec.open(1), False)
         hh = _to_num_list(sec.high(1), False)
         hl = _to_num_list(sec.low(1), False)
@@ -1076,8 +1097,10 @@ if __name__ == '__main__':
     res = compute_hearteye_v42(o_list, h_list, l_list, c_list, v_list, cfg_in, AI_KEY_ZONES, d_list, hr_list, mn_list, htf_ohlc, pbox_ohlc)
 
     c_clear = Color.rgb(0, 0, 0, 0)
+    empty_arr = _make_list(n_bars, NAN)
+    s_empty = _list_to_seq(c_seq, empty_arr)
 
-    # 1. Core TrendLine + Flip / Shield icons
+    # 1. Core TrendLine + Flip / Shield icons (all plot* at top level of __main__)
     s_trend = _list_to_seq(c_seq, res['struct_line'])
     s_dir = _list_to_seq(c_seq, res['struct_dir'])
     s_flip = _list_to_seq(c_seq, res['struct_flip'])
@@ -1094,95 +1117,99 @@ if __name__ == '__main__':
     plot_icon('ShdBear', ~is_na(s_ss), s_ss, Shape.diamond, color=Color.rgb(224, 230, 237, 255), size=2, offseth=0, offsetv=5)
 
     # 2. FastGold (<=5m, zero flip jump) + BOS + Hearts
-    if p_showext != 0:
-        fg_c, fg_s = _clean_seg_series(res['fast_gold'], c_list)
-        s_gold, s_fgseg, s_fflip = _list_to_seq(c_seq, fg_c), _list_to_seq(c_seq, fg_s), _list_to_seq(c_seq, res['fast_flip'])
-        plot('FastGold', s_gold, color=iff((s_fgseg > 0) & (s_fflip <= 0), Color.rgb(255, 179, 0, 255), c_clear), style=Line.line, linewidth=1)
+    ext_on = p_showext != 0
+    fg_c, fg_s = _clean_seg_series(res['fast_gold'] if ext_on else empty_arr, c_list)
+    s_gold, s_fgseg, s_fflip = _list_to_seq(c_seq, fg_c), _list_to_seq(c_seq, fg_s), _list_to_seq(c_seq, res['fast_flip'])
+    plot('FastGold', s_gold, color=iff((s_fgseg > 0) & (s_fflip <= 0), Color.rgb(255, 179, 0, 255), c_clear), style=Line.line, linewidth=1)
 
-        bos_c, bos_s = _clean_seg_series(res['bos_line'], c_list)
-        s_bos, s_bseg = _list_to_seq(c_seq, bos_c), _list_to_seq(c_seq, bos_s)
-        plot('BOS', s_bos, color=iff((s_bseg > 0) & (s_flip <= 0), Color.rgb(154, 165, 177, 255), c_clear), style=Line.line_dashed, linewidth=1)
+    bos_c, bos_s = _clean_seg_series(res['bos_line'] if ext_on else empty_arr, c_list)
+    s_bos, s_bseg = _list_to_seq(c_seq, bos_c), _list_to_seq(c_seq, bos_s)
+    plot('BOS', s_bos, color=iff((s_bseg > 0) & (s_flip <= 0), Color.rgb(154, 165, 177, 255), c_clear), style=Line.line_dashed, linewidth=1)
 
-        s_hb, s_hs = _list_to_seq(c_seq, res['heart_bull_pts']), _list_to_seq(c_seq, res['heart_bear_pts'])
-        plot_text('HeartBull', ~is_na(s_hb), s_hb, '♥', color=Color.rgb(0, 230, 118, 255), size=2, offseth=0, offsetv=-8)
-        plot_text('HeartBear', ~is_na(s_hs), s_hs, '♥', color=Color.rgb(255, 46, 147, 255), size=2, offseth=0, offsetv=8)
+    s_hb = _list_to_seq(c_seq, res['heart_bull_pts']) if ext_on else s_empty
+    s_hs = _list_to_seq(c_seq, res['heart_bear_pts']) if ext_on else s_empty
+    plot_text('HeartBull', ~is_na(s_hb), s_hb, '♥', color=Color.rgb(0, 230, 118, 255), size=2, offseth=0, offsetv=-8)
+    plot_text('HeartBear', ~is_na(s_hs), s_hs, '♥', color=Color.rgb(255, 46, 147, 255), size=2, offseth=0, offsetv=8)
 
     # 3. Full-Day Intraday Value Area (VAH / POC / VAL, clean day breaks)
-    if p_showva != 0:
-        vah_c, _ = _clean_seg_series(res['vah'], c_list, res['va_sess_id'])
-        poc_c, poc_s = _clean_seg_series(res['poc'], c_list, res['va_sess_id'])
-        val_c, _ = _clean_seg_series(res['val'], c_list, res['va_sess_id'])
-        s_vah, s_poc, s_val, s_vaseg = _list_to_seq(c_seq, vah_c), _list_to_seq(c_seq, poc_c), _list_to_seq(c_seq, val_c), _list_to_seq(c_seq, poc_s)
-        plot('VAH', s_vah, color=iff(s_vaseg > 0, Color.rgb(199, 125, 255, 255), c_clear), style=Line.line_dashed, linewidth=1)
-        plot('POC', s_poc, color=iff(s_vaseg > 0, Color.rgb(255, 179, 0, 255), c_clear), style=Line.line, linewidth=2)
-        plot('VAL', s_val, color=iff(s_vaseg > 0, Color.rgb(0, 229, 255, 255), c_clear), style=Line.line_dashed, linewidth=1)
+    va_on = p_showva != 0
+    vah_c, _ = _clean_seg_series(res['vah'] if va_on else empty_arr, c_list, res['va_sess_id'])
+    poc_c, poc_s = _clean_seg_series(res['poc'] if va_on else empty_arr, c_list, res['va_sess_id'])
+    val_c, _ = _clean_seg_series(res['val'] if va_on else empty_arr, c_list, res['va_sess_id'])
+    s_vah, s_poc, s_val, s_vaseg = _list_to_seq(c_seq, vah_c), _list_to_seq(c_seq, poc_c), _list_to_seq(c_seq, val_c), _list_to_seq(c_seq, poc_s)
+    plot('VAH', s_vah, color=iff(s_vaseg > 0, Color.rgb(199, 125, 255, 255), c_clear), style=Line.line_dashed, linewidth=1)
+    plot('POC', s_poc, color=iff(s_vaseg > 0, Color.rgb(255, 179, 0, 255), c_clear), style=Line.line, linewidth=2)
+    plot('VAL', s_val, color=iff(s_vaseg > 0, Color.rgb(0, 229, 255, 255), c_clear), style=Line.line_dashed, linewidth=1)
 
     # 4. ORB PH / PM / PL (<=15m, clean day breaks)
-    if p_orb > 0 and is_orb_tf:
-        orbh_c, orbh_s = _clean_seg_series(res['orb_high'], c_list, res['orb_sess_id'])
-        orbm_c, _ = _clean_seg_series(res['orb_mid'], c_list, res['orb_sess_id'])
-        orbl_c, _ = _clean_seg_series(res['orb_low'], c_list, res['orb_sess_id'])
-        s_orbh, s_orbm, s_orbl, s_oseg = _list_to_seq(c_seq, orbh_c), _list_to_seq(c_seq, orbm_c), _list_to_seq(c_seq, orbl_c), _list_to_seq(c_seq, orbh_s)
-        plot('ORBHigh', s_orbh, color=iff(s_oseg > 0, Color.rgb(255, 179, 0, 220), c_clear), style=Line.line_dotted, linewidth=1)
-        plot('ORBMid', s_orbm, color=iff(s_oseg > 0, Color.rgb(154, 165, 177, 200), c_clear), style=Line.line_dotted, linewidth=1)
-        plot('ORBLow', s_orbl, color=iff(s_oseg > 0, Color.rgb(0, 229, 255, 220), c_clear), style=Line.line_dotted, linewidth=1)
+    orb_on = (p_orb > 0) and is_orb_tf
+    orbh_c, orbh_s = _clean_seg_series(res['orb_high'] if orb_on else empty_arr, c_list, res['orb_sess_id'])
+    orbm_c, _ = _clean_seg_series(res['orb_mid'] if orb_on else empty_arr, c_list, res['orb_sess_id'])
+    orbl_c, _ = _clean_seg_series(res['orb_low'] if orb_on else empty_arr, c_list, res['orb_sess_id'])
+    s_orbh, s_orbm, s_orbl, s_oseg = _list_to_seq(c_seq, orbh_c), _list_to_seq(c_seq, orbm_c), _list_to_seq(c_seq, orbl_c), _list_to_seq(c_seq, orbh_s)
+    plot('ORBHigh', s_orbh, color=iff(s_oseg > 0, Color.rgb(255, 179, 0, 220), c_clear), style=Line.line_dotted, linewidth=1)
+    plot('ORBMid', s_orbm, color=iff(s_oseg > 0, Color.rgb(154, 165, 177, 200), c_clear), style=Line.line_dotted, linewidth=1)
+    plot('ORBLow', s_orbl, color=iff(s_oseg > 0, Color.rgb(0, 229, 255, 220), c_clear), style=Line.line_dotted, linewidth=1)
 
     # 5. Red & Purple Dual Boxes + S Sweep Origin + 2B / Dual-Box 2B
-    if p_showbox != 0:
-        s_rtop, s_rbot, s_rseg = _prep_band(c_seq, c_list, res['red_box_top'], res['red_box_bot'], res['red_box_id'])
-        c_red = iff(s_rseg > 0, Color.rgb(255, 77, 109, 255), c_clear)
-        plot('RedTop', s_rtop, color=c_red, style=Line.line_dashed, linewidth=1)
-        plot('RedBot', s_rbot, color=c_red, style=Line.line_dashed, linewidth=1)
-        plot_fillcolor('RedBox', s_rtop, s_rbot, s_rseg > 0, color=Color.rgb(255, 77, 109, 36))
+    box_on = p_showbox != 0
+    s_rtop, s_rbot, s_rseg = _prep_band(c_seq, c_list, res['red_box_top'] if box_on else empty_arr, res['red_box_bot'] if box_on else empty_arr, res['red_box_id'])
+    c_red = iff(s_rseg > 0, Color.rgb(255, 77, 109, 255), c_clear)
+    plot('RedTop', s_rtop, color=c_red, style=Line.line_dashed, linewidth=1)
+    plot('RedBot', s_rbot, color=c_red, style=Line.line_dashed, linewidth=1)
+    plot_fillcolor('RedBox', s_rtop, s_rbot, s_rseg > 0, color=Color.rgb(255, 77, 109, 36))
 
-        s_ptop, s_pbot, s_pseg = _prep_band(c_seq, c_list, res['purp_box_top'], res['purp_box_bot'], res['purp_box_id'])
-        c_purp = iff(s_pseg > 0, Color.rgb(199, 125, 255, 255), c_clear)
-        plot('PurpTop', s_ptop, color=c_purp, style=Line.line_dashed, linewidth=1)
-        plot('PurpBot', s_pbot, color=c_purp, style=Line.line_dashed, linewidth=1)
-        plot_fillcolor('PurpBox', s_ptop, s_pbot, s_pseg > 0, color=Color.rgb(199, 125, 255, 36))
+    s_ptop, s_pbot, s_pseg = _prep_band(c_seq, c_list, res['purp_box_top'] if box_on else empty_arr, res['purp_box_bot'] if box_on else empty_arr, res['purp_box_id'])
+    c_purp = iff(s_pseg > 0, Color.rgb(199, 125, 255, 255), c_clear)
+    plot('PurpTop', s_ptop, color=c_purp, style=Line.line_dashed, linewidth=1)
+    plot('PurpBot', s_pbot, color=c_purp, style=Line.line_dashed, linewidth=1)
+    plot_fillcolor('PurpBox', s_ptop, s_pbot, s_pseg > 0, color=Color.rgb(199, 125, 255, 36))
 
-        s_swpb, s_swps = _list_to_seq(c_seq, res['swp_bull_pts']), _list_to_seq(c_seq, res['swp_bear_pts'])
-        s_2bb, s_2bs = _list_to_seq(c_seq, res['sig_2b_bull_pts']), _list_to_seq(c_seq, res['sig_2b_bear_pts'])
-        s_d2bb, s_d2bs = _list_to_seq(c_seq, res['dual_2b_bull_pts']), _list_to_seq(c_seq, res['dual_2b_bear_pts'])
-        plot_text('SwpBull', ~is_na(s_swpb), s_swpb, 'S', color=Color.rgb(255, 179, 0, 220), size=1, offseth=0, offsetv=-6)
-        plot_text('SwpBear', ~is_na(s_swps), s_swps, 'S', color=Color.rgb(255, 179, 0, 220), size=1, offseth=0, offsetv=6)
-        plot_text('2BBull', ~is_na(s_2bb), s_2bb, '2B', color=Color.rgb(255, 77, 109, 255), size=2, offseth=0, offsetv=-10)
-        plot_text('2BBear', ~is_na(s_2bs), s_2bs, '2B', color=Color.rgb(255, 77, 109, 255), size=2, offseth=0, offsetv=10)
-        plot_text('Dual2BB', ~is_na(s_d2bb), s_d2bb, '雙箱2B', color=Color.rgb(199, 125, 255, 255), size=2, offseth=0, offsetv=-12)
-        plot_text('Dual2BS', ~is_na(s_d2bs), s_d2bs, '雙箱2B', color=Color.rgb(199, 125, 255, 255), size=2, offseth=0, offsetv=12)
+    s_swpb = _list_to_seq(c_seq, res['swp_bull_pts']) if box_on else s_empty
+    s_swps = _list_to_seq(c_seq, res['swp_bear_pts']) if box_on else s_empty
+    s_2bb = _list_to_seq(c_seq, res['sig_2b_bull_pts']) if box_on else s_empty
+    s_2bs = _list_to_seq(c_seq, res['sig_2b_bear_pts']) if box_on else s_empty
+    s_d2bb = _list_to_seq(c_seq, res['dual_2b_bull_pts']) if box_on else s_empty
+    s_d2bs = _list_to_seq(c_seq, res['dual_2b_bear_pts']) if box_on else s_empty
+    plot_text('SwpBull', ~is_na(s_swpb), s_swpb, 'S', color=Color.rgb(255, 179, 0, 220), size=1, offseth=0, offsetv=-6)
+    plot_text('SwpBear', ~is_na(s_swps), s_swps, 'S', color=Color.rgb(255, 179, 0, 220), size=1, offseth=0, offsetv=6)
+    plot_text('2BBull', ~is_na(s_2bb), s_2bb, '2B', color=Color.rgb(255, 77, 109, 255), size=2, offseth=0, offsetv=-10)
+    plot_text('2BBear', ~is_na(s_2bs), s_2bs, '2B', color=Color.rgb(255, 77, 109, 255), size=2, offseth=0, offsetv=10)
+    plot_text('Dual2BB', ~is_na(s_d2bb), s_d2bb, '雙箱2B', color=Color.rgb(199, 125, 255, 255), size=2, offseth=0, offsetv=-12)
+    plot_text('Dual2BS', ~is_na(s_d2bs), s_d2bs, '雙箱2B', color=Color.rgb(199, 125, 255, 255), size=2, offseth=0, offsetv=12)
 
     # 6. Active 2-Candle Vacuum Gap Bands (20-bar wick trimmed + partial fill narrowing)
-    if p_showgap != 0:
-        s_gut, s_gub, s_guseg = _prep_band(c_seq, c_list, res['gap_up_top'], res['gap_up_bot'], res['gap_up_id'])
-        c_gup = iff(s_guseg > 0, Color.rgb(0, 230, 118, 180), c_clear)
-        plot('GapUpTop', s_gut, color=c_gup, style=Line.line_dotted, linewidth=1)
-        plot('GapUpBot', s_gub, color=c_gup, style=Line.line_dotted, linewidth=1)
-        plot_fillcolor('GapUpBox', s_gut, s_gub, s_guseg > 0, color=Color.rgb(0, 230, 118, 34))
+    gap_on = p_showgap != 0
+    s_gut, s_gub, s_guseg = _prep_band(c_seq, c_list, res['gap_up_top'] if gap_on else empty_arr, res['gap_up_bot'] if gap_on else empty_arr, res['gap_up_id'])
+    c_gup = iff(s_guseg > 0, Color.rgb(0, 230, 118, 180), c_clear)
+    plot('GapUpTop', s_gut, color=c_gup, style=Line.line_dotted, linewidth=1)
+    plot('GapUpBot', s_gub, color=c_gup, style=Line.line_dotted, linewidth=1)
+    plot_fillcolor('GapUpBox', s_gut, s_gub, s_guseg > 0, color=Color.rgb(0, 230, 118, 34))
 
-        s_gdt, s_gdb, s_gdseg = _prep_band(c_seq, c_list, res['gap_dn_top'], res['gap_dn_bot'], res['gap_dn_id'])
-        c_gdn = iff(s_gdseg > 0, Color.rgb(255, 46, 147, 180), c_clear)
-        plot('GapDnTop', s_gdt, color=c_gdn, style=Line.line_dotted, linewidth=1)
-        plot('GapDnBot', s_gdb, color=c_gdn, style=Line.line_dotted, linewidth=1)
-        plot_fillcolor('GapDnBox', s_gdt, s_gdb, s_gdseg > 0, color=Color.rgb(255, 46, 147, 34))
+    s_gdt, s_gdb, s_gdseg = _prep_band(c_seq, c_list, res['gap_dn_top'] if gap_on else empty_arr, res['gap_dn_bot'] if gap_on else empty_arr, res['gap_dn_id'])
+    c_gdn = iff(s_gdseg > 0, Color.rgb(255, 46, 147, 180), c_clear)
+    plot('GapDnTop', s_gdt, color=c_gdn, style=Line.line_dotted, linewidth=1)
+    plot('GapDnBot', s_gdb, color=c_gdn, style=Line.line_dotted, linewidth=1)
+    plot_fillcolor('GapDnBox', s_gdt, s_gdb, s_gdseg > 0, color=Color.rgb(255, 46, 147, 34))
 
     # 7. AI Key Level Zones (±20% + visible-range Y-axis guard) & Wall Collision Alert
-    if p_showai != 0:
-        s_art, s_arb, s_arseg = _prep_band(c_seq, c_list, res['ai_res_top'], res['ai_res_bot'])
-        c_air = iff(s_arseg > 0, Color.rgb(255, 107, 107, 220), c_clear)
-        plot('AIResTop', s_art, color=c_air, style=Line.line_dashed, linewidth=1)
-        plot('AIResBot', s_arb, color=c_air, style=Line.line_dashed, linewidth=1)
-        plot_fillcolor('AIResBox', s_art, s_arb, s_arseg > 0, color=Color.rgb(255, 107, 107, 34))
+    ai_on = p_showai != 0
+    s_art, s_arb, s_arseg = _prep_band(c_seq, c_list, res['ai_res_top'] if ai_on else empty_arr, res['ai_res_bot'] if ai_on else empty_arr)
+    c_air = iff(s_arseg > 0, Color.rgb(255, 107, 107, 220), c_clear)
+    plot('AIResTop', s_art, color=c_air, style=Line.line_dashed, linewidth=1)
+    plot('AIResBot', s_arb, color=c_air, style=Line.line_dashed, linewidth=1)
+    plot_fillcolor('AIResBox', s_art, s_arb, s_arseg > 0, color=Color.rgb(255, 107, 107, 34))
 
-        ap_c, ap_s = _clean_seg_series(res['ai_piv'], c_list)
-        s_ap, s_apseg = _list_to_seq(c_seq, ap_c), _list_to_seq(c_seq, ap_s)
-        plot('AIPiv', s_ap, color=iff(s_apseg > 0, Color.rgb(255, 179, 0, 220), c_clear), style=Line.line_dotted, linewidth=1)
+    ap_c, ap_s = _clean_seg_series(res['ai_piv'] if ai_on else empty_arr, c_list)
+    s_ap, s_apseg = _list_to_seq(c_seq, ap_c), _list_to_seq(c_seq, ap_s)
+    plot('AIPiv', s_ap, color=iff(s_apseg > 0, Color.rgb(255, 179, 0, 220), c_clear), style=Line.line_dotted, linewidth=1)
 
-        s_ast, s_asb, s_asseg = _prep_band(c_seq, c_list, res['ai_sup_top'], res['ai_sup_bot'])
-        c_ais = iff(s_asseg > 0, Color.rgb(0, 230, 118, 220), c_clear)
-        plot('AISupTop', s_ast, color=c_ais, style=Line.line_dashed, linewidth=1)
-        plot('AISupBot', s_asb, color=c_ais, style=Line.line_dashed, linewidth=1)
-        plot_fillcolor('AISupBox', s_ast, s_asb, s_asseg > 0, color=Color.rgb(0, 230, 118, 34))
+    s_ast, s_asb, s_asseg = _prep_band(c_seq, c_list, res['ai_sup_top'] if ai_on else empty_arr, res['ai_sup_bot'] if ai_on else empty_arr)
+    c_ais = iff(s_asseg > 0, Color.rgb(0, 230, 118, 220), c_clear)
+    plot('AISupTop', s_ast, color=c_ais, style=Line.line_dashed, linewidth=1)
+    plot('AISupBot', s_asb, color=c_ais, style=Line.line_dashed, linewidth=1)
+    plot_fillcolor('AISupBox', s_ast, s_asb, s_asseg > 0, color=Color.rgb(0, 230, 118, 34))
 
-        if res['wall_status'] != 'CLEAR':
-            s_ww = _list_to_seq(c_seq, res['wall_warn_pts'])
-            plot_text('WallWarn', ~is_na(s_ww), s_ww, res['wall_warn_txt'], color=Color.rgb(255, 179, 0, 255), size=2, offseth=0, offsetv=14)
+    s_ww = _list_to_seq(c_seq, res['wall_warn_pts']) if ai_on else s_empty
+    ww_txt = res['wall_warn_txt'] if res['wall_status'] != 'CLEAR' else ''
+    plot_text('WallWarn', ~is_na(s_ww), s_ww, ww_txt, color=Color.rgb(255, 179, 0, 255), size=2, offseth=0, offsetv=14)
