@@ -993,7 +993,7 @@ if __name__ == '__main__':
     h_list = _to_float_list(high())
     l_list = _to_float_list(low())
     c_list = _to_float_list(close())
-    v_list = _to_float_list(volume())
+    v_list = _to_float_list(vol())
 
     cfg_in = {
         'LEVEL': p_level,

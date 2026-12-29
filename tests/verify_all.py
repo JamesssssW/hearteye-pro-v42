@@ -66,7 +66,7 @@ def load_futu_py_module(mock_ohlcv=None):
         "high": lambda: MockSeq(h),
         "low": lambda: MockSeq(l),
         "close": lambda: MockSeq(c),
-        "volume": lambda: MockSeq(v),
+        "vol": lambda: MockSeq(v),
     }
 
     exec(compile(tree, py_path, "exec"), env)
