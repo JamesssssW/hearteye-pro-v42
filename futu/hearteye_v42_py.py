@@ -462,11 +462,10 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
     else:
         vols = _make_list(n, 0.0)
 
-    has_dt = (
-        days is not None and len(days) == n
-        and hours is not None and len(hours) == n
-        and minutes is not None and len(minutes) == n
-    )
+    has_d = days is not None and len(days) == n
+    has_h = hours is not None and len(hours) == n
+    has_m = minutes is not None and len(minutes) == n
+    has_dt = has_d and has_h and has_m
     is_intraday = False
     if has_dt:
         k_dt = 0
@@ -518,10 +517,7 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
     adx14 = _adx(highs, lows, closes, 14)
     vol_sma = _sma(vols, 20)
 
-    htf_res = _compute_htf_series(
-        opens, highs, lows, closes, int(c['HTF_MULT']),
-        atr_len, base_len, mult_m, delta_d, min_tick, strict_2b, win_2b
-    )
+    htf_res = _compute_htf_series(opens, highs, lows, closes, int(c['HTF_MULT']), atr_len, base_len, mult_m, delta_d, min_tick, strict_2b, win_2b)
     htf_dirs = htf_res[0]
     p_tops = htf_res[1]
     p_bots = htf_res[2]
@@ -610,16 +606,12 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
         else:
             vol_adx_ok = adx14[i] >= 18.0
 
-        mom_bull = (
-            (not use_mom_lock)
-            or (closes[i] > opens[i] and body_ok and (ema9[i] > ema21[i] or rsi14[i] > 52.0) and vol_adx_ok)
-            or (closes[i] - u_tr >= 1.5 * a14)
-        )
-        mom_bear = (
-            (not use_mom_lock)
-            or (closes[i] < opens[i] and body_ok and (ema9[i] < ema21[i] or rsi14[i] < 48.0) and vol_adx_ok)
-            or (l_tr - closes[i] >= 1.5 * a14)
-        )
+        mb_core = closes[i] > opens[i] and body_ok and (ema9[i] > ema21[i] or rsi14[i] > 52.0) and vol_adx_ok
+        mb_force = (closes[i] - u_tr) >= 1.5 * a14
+        mom_bull = (not use_mom_lock) or mb_core or mb_force
+        ms_core = closes[i] < opens[i] and body_ok and (ema9[i] < ema21[i] or rsi14[i] < 48.0) and vol_adx_ok
+        ms_force = (l_tr - closes[i]) >= 1.5 * a14
+        mom_bear = (not use_mom_lock) or ms_core or ms_force
 
         pass_bull = cand_bull and mom_bull
         pass_bear = cand_bear and mom_bear
@@ -695,27 +687,17 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
             l_wick = min(opens[i], closes[i]) - lows[i]
             u_wick = highs[i] - max(opens[i], closes[i])
             if main_dir == 1 and htf_dirs[i] == 1:
-                if (
-                    lo3 <= s_val + 0.35 * a14
-                    and closes[i] > opens[i]
-                    and closes[i] > s_val
-                    and (closes[i] > highs[i - 1] or l_wick >= 1.2 * body_sz)
-                    and rsi7[i] > rsi7[i - 1]
-                    and rsi7[i - 1] < 55.0
-                    and (closes[i] - s_val) <= 1.4 * a14
-                ):
+                hb1 = lo3 <= s_val + 0.35 * a14 and closes[i] > opens[i] and closes[i] > s_val
+                hb2 = (closes[i] > highs[i - 1] or l_wick >= 1.2 * body_sz) and rsi7[i] > rsi7[i - 1]
+                hb3 = rsi7[i - 1] < 55.0 and (closes[i] - s_val) <= 1.4 * a14
+                if hb1 and hb2 and hb3:
                     heart_bull_pts[i] = lows[i] - 0.25 * a14
                     bars_since_heart = 0
             elif main_dir == -1 and htf_dirs[i] == -1:
-                if (
-                    hi3 >= s_val - 0.35 * a14
-                    and closes[i] < opens[i]
-                    and closes[i] < s_val
-                    and (closes[i] < lows[i - 1] or u_wick >= 1.2 * body_sz)
-                    and rsi7[i] < rsi7[i - 1]
-                    and rsi7[i - 1] > 45.0
-                    and (s_val - closes[i]) <= 1.4 * a14
-                ):
+                hs1 = hi3 >= s_val - 0.35 * a14 and closes[i] < opens[i] and closes[i] < s_val
+                hs2 = (closes[i] < lows[i - 1] or u_wick >= 1.2 * body_sz) and rsi7[i] < rsi7[i - 1]
+                hs3 = rsi7[i - 1] > 45.0 and (s_val - closes[i]) <= 1.4 * a14
+                if hs1 and hs2 and hs3:
                     heart_bear_pts[i] = highs[i] + 0.25 * a14
                     bars_since_heart = 0
 
@@ -1093,10 +1075,7 @@ if __name__ == '__main__':
         'STRICT_2B': p_strict,
         'MIN_TICK': p_tick,
     }
-    res = compute_hearteye_v42(
-        o_list, h_list, l_list, c_list, v_list, cfg_in, AI_KEY_ZONES,
-        days=d_list, hours=hr_list, minutes=mn_list
-    )
+    res = compute_hearteye_v42(o_list, h_list, l_list, c_list, v_list, cfg_in, AI_KEY_ZONES, d_list, hr_list, mn_list)
 
     s_bull = _list_to_seq(c_seq, res['struct_bull'])
     s_bear = _list_to_seq(c_seq, res['struct_bear'])

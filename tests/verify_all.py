@@ -34,6 +34,12 @@ def load_futu_py_module(mock_ohlcv=None):
     src = open(py_path, encoding="utf-8").read()
 
     # Static sandbox checks based on official Futu Python Indicator Manual
+    for ln_no, raw_ln in enumerate(src.splitlines(), 1):
+        code_ln = raw_ln.split("#", 1)[0].strip()
+        if not code_ln:
+            continue
+        assert not code_ln.startswith(("or ", "and ")), f"Futu IndicatorParser forbids multi-line leading and/or (line {ln_no})"
+        assert code_ln.count("(") == code_ln.count(")"), f"Futu IndicatorParser requires balanced () per line (line {ln_no}): {code_ln}"
     tree = ast.parse(src, filename=py_path)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
