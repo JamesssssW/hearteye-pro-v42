@@ -8,6 +8,7 @@
 indicator('HE42', 'HeartEye v4.2', True, 'HeartEye Pro v4.2 主圖結構與動能系統')
 
 from fdatetime import day, hour, minute
+from ftool import iff
 
 # Default AI Key Level zones: (name, low, high, type: 'RES'|'SUP'|'PIVOT')
 AI_KEY_ZONES = [
@@ -90,6 +91,31 @@ def _list_to_seq(base_seq, arr):
         return NAN
 
     return base_seq.apply(_pick)
+
+
+def _clean_seg_series(arr, fallback):
+    n = len(arr)
+    cont = _make_list(n, 0.0)
+    act = _make_list(n, 0.0)
+    seg = _make_list(n, 0.0)
+    last_v = fallback[0] if n > 0 else 0.0
+    prev_ok = False
+    i = 0
+    while i < n:
+        v = arr[i]
+        if _isnan(v):
+            cont[i] = last_v
+            act[i] = 0.0
+            seg[i] = 0.0
+            prev_ok = False
+        else:
+            cont[i] = v
+            act[i] = 1.0
+            seg[i] = 1.0 if prev_ok else 0.0
+            last_v = v
+            prev_ok = True
+        i = i + 1
+    return cont, act, seg
 
 
 def _ema(values, period):
@@ -532,6 +558,9 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
 
     struct_bull = _make_list(n, NAN)
     struct_bear = _make_list(n, NAN)
+    struct_line = _make_list(n, NAN)
+    struct_dir = _make_list(n, 1.0)
+    struct_flip = _make_list(n, 0.0)
     fast_gold = _make_list(n, NAN)
     bos_line = _make_list(n, NAN)
     vah = _make_list(n, NAN)
@@ -661,6 +690,9 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
         else:
             s_val = s_silk
 
+        struct_line[i] = s_val
+        struct_dir[i] = 1.0 if main_dir == 1 else -1.0
+        struct_flip[i] = 1.0 if flipped else 0.0
         if main_dir == 1:
             struct_bull[i] = s_val
         else:
@@ -1023,6 +1055,9 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
     return {
         'struct_bull': struct_bull,
         'struct_bear': struct_bear,
+        'struct_line': struct_line,
+        'struct_dir': struct_dir,
+        'struct_flip': struct_flip,
         'fast_gold': fast_gold,
         'bos_line': bos_line,
         'vah': vah,
@@ -1084,19 +1119,44 @@ if __name__ == '__main__':
     }
     res = compute_hearteye_v42(o_list, h_list, l_list, c_list, v_list, cfg_in, AI_KEY_ZONES, d_list, hr_list, mn_list)
 
-    s_bull = _list_to_seq(c_seq, res['struct_bull'])
-    s_bear = _list_to_seq(c_seq, res['struct_bear'])
+    # Zero-bridge continuous series + segment visibility masks
+    c_clear = Color.rgb(0, 0, 0, 0)
+    s_trend = _list_to_seq(c_seq, res['struct_line'])
+    s_dir = _list_to_seq(c_seq, res['struct_dir'])
+    s_flip = _list_to_seq(c_seq, res['struct_flip'])
     s_gold = _list_to_seq(c_seq, res['fast_gold'])
-    s_bos = _list_to_seq(c_seq, res['bos_line'])
-    s_vah = _list_to_seq(c_seq, res['vah'])
-    s_poc = _list_to_seq(c_seq, res['poc'])
-    s_val = _list_to_seq(c_seq, res['val'])
-    s_orbh = _list_to_seq(c_seq, res['orb_high'])
-    s_orbl = _list_to_seq(c_seq, res['orb_low'])
-    s_rtop = _list_to_seq(c_seq, res['red_box_top'])
-    s_rbot = _list_to_seq(c_seq, res['red_box_bot'])
-    s_ptop = _list_to_seq(c_seq, res['purp_box_top'])
-    s_pbot = _list_to_seq(c_seq, res['purp_box_bot'])
+
+    bos_c, bos_a, bos_s = _clean_seg_series(res['bos_line'], c_list)
+    s_bos = _list_to_seq(c_seq, bos_c)
+    s_bseg = _list_to_seq(c_seq, bos_s)
+
+    vah_c, vah_a, vah_s = _clean_seg_series(res['vah'], c_list)
+    poc_c, poc_a, poc_s = _clean_seg_series(res['poc'], c_list)
+    val_c, val_a, val_s = _clean_seg_series(res['val'], c_list)
+    s_vah = _list_to_seq(c_seq, vah_c)
+    s_poc = _list_to_seq(c_seq, poc_c)
+    s_val = _list_to_seq(c_seq, val_c)
+    s_vaseg = _list_to_seq(c_seq, poc_s)
+
+    orbh_c, orbh_a, orbh_s = _clean_seg_series(res['orb_high'], c_list)
+    orbl_c, orbl_a, orbl_s = _clean_seg_series(res['orb_low'], c_list)
+    s_orbh = _list_to_seq(c_seq, orbh_c)
+    s_orbl = _list_to_seq(c_seq, orbl_c)
+    s_oseg = _list_to_seq(c_seq, orbh_s)
+
+    rtop_c, rtop_a, rtop_s = _clean_seg_series(res['red_box_top'], c_list)
+    rbot_c, rbot_a, rbot_s = _clean_seg_series(res['red_box_bot'], c_list)
+    s_rtop = _list_to_seq(c_seq, rtop_c)
+    s_rbot = _list_to_seq(c_seq, rbot_c)
+    s_ract = _list_to_seq(c_seq, rtop_a)
+    s_rseg = _list_to_seq(c_seq, rtop_s)
+
+    ptop_c, ptop_a, ptop_s = _clean_seg_series(res['purp_box_top'], c_list)
+    pbot_c, pbot_a, pbot_s = _clean_seg_series(res['purp_box_bot'], c_list)
+    s_ptop = _list_to_seq(c_seq, ptop_c)
+    s_pbot = _list_to_seq(c_seq, pbot_c)
+    s_pact = _list_to_seq(c_seq, ptop_a)
+    s_pseg = _list_to_seq(c_seq, ptop_s)
 
     s_fb = _list_to_seq(c_seq, res['flip_bull_pts'])
     s_fs = _list_to_seq(c_seq, res['flip_bear_pts'])
@@ -1109,26 +1169,31 @@ if __name__ == '__main__':
     s_d2bb = _list_to_seq(c_seq, res['dual_2b_bull_pts'])
     s_d2bs = _list_to_seq(c_seq, res['dual_2b_bear_pts'])
 
-    # Core trend & structure lines
-    plot('BullLine', s_bull, color=Color.rgb(0, 230, 118, 255), style=Line.line, linewidth=2)
-    plot('BearLine', s_bear, color=Color.rgb(224, 230, 237, 255), style=Line.line, linewidth=2)
+    # Core trend & structure lines (zero diagonal bridges on flips)
+    c_trend_dir = iff(s_dir > 0, Color.rgb(0, 230, 118, 255), Color.rgb(224, 230, 237, 255))
+    c_trend = iff(s_flip > 0, c_clear, c_trend_dir)
+    c_bos = iff((s_bseg > 0) & (s_flip <= 0), Color.rgb(154, 165, 177, 255), c_clear)
+    plot('TrendLine', s_trend, color=c_trend, style=Line.line, linewidth=2)
     plot('FastGold', s_gold, color=Color.rgb(255, 179, 0, 255), style=Line.line, linewidth=1)
-    plot('BOS', s_bos, color=Color.rgb(154, 165, 177, 255), style=Line.line_dashed, linewidth=1)
+    plot('BOS', s_bos, color=c_bos, style=Line.line_dashed, linewidth=1)
 
-    # Intraday Value Area & ORB
-    plot('VAH', s_vah, color=Color.rgb(199, 125, 255, 255), style=Line.line_dashed, linewidth=1)
-    plot('POC', s_poc, color=Color.rgb(255, 179, 0, 255), style=Line.line, linewidth=2)
-    plot('VAL', s_val, color=Color.rgb(0, 229, 255, 255), style=Line.line_dashed, linewidth=1)
-    plot('ORBHigh', s_orbh, color=Color.rgb(0, 229, 255, 220), style=Line.line_dotted, linewidth=1)
-    plot('ORBLow', s_orbl, color=Color.rgb(0, 229, 255, 220), style=Line.line_dotted, linewidth=1)
+    # Intraday Value Area & ORB (clean segments)
+    plot('VAH', s_vah, color=iff(s_vaseg > 0, Color.rgb(199, 125, 255, 255), c_clear), style=Line.line_dashed, linewidth=1)
+    plot('POC', s_poc, color=iff(s_vaseg > 0, Color.rgb(255, 179, 0, 255), c_clear), style=Line.line, linewidth=2)
+    plot('VAL', s_val, color=iff(s_vaseg > 0, Color.rgb(0, 229, 255, 255), c_clear), style=Line.line_dashed, linewidth=1)
+    c_orb = iff(s_oseg > 0, Color.rgb(0, 229, 255, 220), c_clear)
+    plot('ORBHigh', s_orbh, color=c_orb, style=Line.line_dotted, linewidth=1)
+    plot('ORBLow', s_orbl, color=c_orb, style=Line.line_dotted, linewidth=1)
 
-    # Red & Purple Boxes (dashed borders + semi-transparent fill)
-    plot('RedTop', s_rtop, color=Color.rgb(255, 77, 109, 255), style=Line.line_dashed, linewidth=1)
-    plot('RedBot', s_rbot, color=Color.rgb(255, 77, 109, 255), style=Line.line_dashed, linewidth=1)
-    plot_fillcolor('RedBox', s_rtop, s_rbot, ~is_na(s_rtop), color=Color.rgb(255, 77, 109, 36))
-    plot('PurpTop', s_ptop, color=Color.rgb(199, 125, 255, 255), style=Line.line_dashed, linewidth=1)
-    plot('PurpBot', s_pbot, color=Color.rgb(199, 125, 255, 255), style=Line.line_dashed, linewidth=1)
-    plot_fillcolor('PurpBox', s_ptop, s_pbot, ~is_na(s_ptop), color=Color.rgb(199, 125, 255, 36))
+    # Red & Purple Boxes (zero diagonal bridges between boxes + semi-transparent fill)
+    c_red = iff(s_rseg > 0, Color.rgb(255, 77, 109, 255), c_clear)
+    plot('RedTop', s_rtop, color=c_red, style=Line.line_dashed, linewidth=1)
+    plot('RedBot', s_rbot, color=c_red, style=Line.line_dashed, linewidth=1)
+    plot_fillcolor('RedBox', s_rtop, s_rbot, s_ract > 0, color=Color.rgb(255, 77, 109, 36))
+    c_purp = iff(s_pseg > 0, Color.rgb(199, 125, 255, 255), c_clear)
+    plot('PurpTop', s_ptop, color=c_purp, style=Line.line_dashed, linewidth=1)
+    plot('PurpBot', s_pbot, color=c_purp, style=Line.line_dashed, linewidth=1)
+    plot_fillcolor('PurpBox', s_ptop, s_pbot, s_pact > 0, color=Color.rgb(199, 125, 255, 36))
 
     # Flip / Shield icons & Heart / 2B / Dual-Box 2B labels
     plot_icon('FlipBull', ~is_na(s_fb), s_fb, Shape.triangleup, color=Color.rgb(0, 230, 118, 255), size=2, offseth=0, offsetv=-5)

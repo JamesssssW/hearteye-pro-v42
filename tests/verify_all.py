@@ -99,9 +99,27 @@ def load_futu_py_module(mock_ohlcv=None):
         def __invert__(self):
             return MockSeq([not bool(v) for v in self.values])
 
+        def __gt__(self, other):
+            return MockSeq([(v > other) if (v is not None and not (isinstance(v, float) and math.isnan(v))) else False for v in self.values])
+
+        def __le__(self, other):
+            return MockSeq([(v <= other) if (v is not None and not (isinstance(v, float) and math.isnan(v))) else False for v in self.values])
+
+        def __and__(self, other):
+            return MockSeq([bool(a) and bool(b) for a, b in zip(self.values, other.values)])
+
     def mock_is_na(seq):
         assert isinstance(seq, MockSeq), "is_na() requires a Sequence"
         return MockSeq([v is None or (isinstance(v, float) and math.isnan(v)) for v in seq.values])
+
+    def mock_iff(cond, vt, vf):
+        assert isinstance(cond, MockSeq), "iff() logical must be Sequence(bool)"
+        out = []
+        for idx, flg in enumerate(cond.values):
+            tv = vt.values[idx] if isinstance(vt, MockSeq) else vt
+            fv = vf.values[idx] if isinstance(vf, MockSeq) else vf
+            out.append(tv if flg else fv)
+        return MockSeq(out)
 
     def mock_plot(name, seq, **kw):
         assert isinstance(seq, (MockSeq, float, int, bool)), f"plot({name}) must receive Sequence or scalar, got {type(seq)}"
@@ -140,6 +158,11 @@ def load_futu_py_module(mock_ohlcv=None):
     old_fdt = sys.modules.get("fdatetime")
     sys.modules["fdatetime"] = fdt_mod
 
+    ftool_mod = types.ModuleType("ftool")
+    ftool_mod.iff = mock_iff
+    old_ftool = sys.modules.get("ftool")
+    sys.modules["ftool"] = ftool_mod
+
     env = {
         "__name__": "__main__",
         "indicator": lambda short, full, overlay=False, remarks="": indicators.append((short, full, overlay, remarks)),
@@ -166,6 +189,10 @@ def load_futu_py_module(mock_ohlcv=None):
             sys.modules.pop("fdatetime", None)
         else:
             sys.modules["fdatetime"] = old_fdt
+        if old_ftool is None:
+            sys.modules.pop("ftool", None)
+        else:
+            sys.modules["ftool"] = old_ftool
 
     assert len(indicators) == 1, f"Expected 1 indicator() call, got {len(indicators)}"
     assert 1 <= len(plots) <= 50, f"Plot count out of Futu bounds: {len(plots)}"
@@ -268,7 +295,7 @@ def test_futu_mylanguage_lint() -> None:
 def test_python_engine_core_behaviors() -> None:
     env, plots = load_futu_py_module()
     compute = env["compute_hearteye_v42"]
-    assert len(plots) == 25, f"Expected 25 plot/fill/icon/text calls, got {len(plots)}"
+    assert len(plots) == 24, f"Expected 24 plot/fill/icon/text calls, got {len(plots)}"
 
     # A. L1-L4 & 3 line styles + reversal + shield + heart
     O, H, L, C, V = [], [], [], [], []
