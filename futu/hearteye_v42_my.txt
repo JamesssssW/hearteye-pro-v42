@@ -1,0 +1,171 @@
+{===============================================================================
+ HeartEye Pro v4.2 富途牛牛「麥語言」主圖版 (電腦 + 手機全平台同步)
+ -------------------------------------------------------------------------------
+ 【請喺富途牛牛指標編輯器「參數設定」加入以下 7 項參數】
+   1. LEVEL    : 最小=1, 最大=4, 預設=4   (1=全景 2=平衡 3=實戰 4=極致狙擊)
+   2. LINE_MOD : 最小=1, 最大=3, 預設=1   (1=階梯鎖定 2=動態軌跡 3=絲滑流光)
+   3. MOM_LOCK : 最小=0, 最大=1, 預設=1   (1=啟用主力動能鎖 0=關閉)
+   4. SHIELD   : 最小=0, 最大=1, 預設=1   (1=啟用長浪護盾 0=關閉)
+   5. ORB_MODE : 最小=0, 最大=2, 預設=1   (0=關 1=港期0915-0929 2=美盤0930-0944)
+   6. SHOW_BOX : 最小=0, 最大=1, 預設=1   (1=顯示橫行箱與2B 0=關閉)
+   7. SHOW_EXT : 最小=0, 最大=1, 預設=1   (1=顯示金線/BOS/心心/Gap 0=關閉)
+ -------------------------------------------------------------------------------
+ 設計約束：零變數自遞歸、全常數週期、以 HHV/LLV + BARSLAST 模擬棘輪與 5 倍週期上位護盾
+===============================================================================}
+
+{--- 1. 基礎序列與 L1-L4 常數週期矩陣 ---}
+HL2 := (H + L) / 2;
+TR1 := MAX(MAX(H - L, ABS(H - REF(C, 1))), ABS(L - REF(C, 1)));
+
+ATR10 := SMA(TR1, 10, 1);
+ATR12 := SMA(TR1, 12, 1);
+ATR14 := SMA(TR1, 14, 1);
+ATR7  := SMA(TR1, 7, 1);
+
+ATR_MAIN := IF(LEVEL = 1, ATR10, IF(LEVEL = 2, ATR12, ATR14));
+BASE_MA  := IF(LEVEL = 1, EMA(HL2, 3), IF(LEVEL = 2, EMA(HL2, 4), IF(LEVEL = 3, EMA(HL2, 5), EMA(HL2, 6))));
+MULT_M   := IF(LEVEL = 1, 1.6, IF(LEVEL = 2, 2.2, IF(LEVEL = 3, 2.8, 3.4)));
+DELTA_D  := IF(LEVEL = 1, 0.00, IF(LEVEL = 2, 0.05, IF(LEVEL = 3, 0.10, 0.15)));
+VOL_TH   := IF(LEVEL = 1, 0.80, IF(LEVEL = 2, 0.90, IF(LEVEL = 3, 1.00, 1.10)));
+
+{--- 2. 無遞歸滾動棘輪通道 (HHV/LLV + BARSLAST 模擬換邊) ---}
+U_RAW := BASE_MA + MULT_M * ATR_MAIN;
+L_RAW := BASE_MA - MULT_M * ATR_MAIN;
+
+L_TRK := HHV(L_RAW, 10);
+U_TRK := LLV(U_RAW, 10);
+
+RAW_BULL := C > REF(U_TRK, 1) + DELTA_D * ATR_MAIN;
+RAW_BEAR := C < REF(L_TRK, 1) - DELTA_D * ATR_MAIN;
+
+{--- 3. 主力動能同步鎖 (Momentum Lock) ---}
+BODY_SZ := ABS(C - O);
+BAR_RNG := MAX(H - L, 0.0001);
+BODY_OK := (BODY_SZ / BAR_RNG >= 0.35) AND (BODY_SZ / MAX(ATR14, 0.0001) >= 0.25);
+
+EMA9  := EMA(C, 9);
+EMA21 := EMA(C, 21);
+LC    := REF(C, 1);
+RSI14 := SMA(MAX(C - LC, 0), 14, 1) / MAX(SMA(ABS(C - LC), 14, 1), 0.0001) * 100;
+RSI7  := SMA(MAX(C - LC, 0), 7, 1)  / MAX(SMA(ABS(C - LC), 7, 1), 0.0001) * 100;
+
+{ ADX14 近似 }
+HD  := H - REF(H, 1);
+LD  := REF(L, 1) - L;
+DMP := SMA(IF(HD > 0 AND HD > LD, HD, 0), 14, 1);
+DMM := SMA(IF(LD > 0 AND LD > HD, LD, 0), 14, 1);
+PDI := DMP * 100 / MAX(ATR14, 0.0001);
+MDI := DMM * 100 / MAX(ATR14, 0.0001);
+ADX14 := SMA(ABS(PDI - MDI) / MAX(PDI + MDI, 0.0001) * 100, 14, 1);
+
+VOL_MA20 := MA(V, 20);
+HAS_VOL  := VOL_MA20 > 0;
+VOL_OK   := IF(HAS_VOL, (V / MAX(VOL_MA20, 1) >= VOL_TH) OR (ADX14 >= 18), ADX14 >= 18);
+
+MOM_BULL := (MOM_LOCK = 0) OR (C > O AND BODY_OK AND (EMA9 > EMA21 OR RSI14 > 52) AND VOL_OK) OR (C - REF(U_TRK, 1) >= 1.5 * ATR14);
+MOM_BEAR := (MOM_LOCK = 0) OR (C < O AND BODY_OK AND (EMA9 < EMA21 OR RSI14 < 48) AND VOL_OK) OR (REF(L_TRK, 1) - C >= 1.5 * ATR14);
+
+{--- 4. 長浪坐浪護盾 (5 倍週期上位趨勢近似) ---}
+HTF_ATR  := SMA(TR1, 70, 1);
+HTF_BASE := EMA(HL2, 25);
+HTF_UP   := HTF_BASE + 2.5 * HTF_ATR;
+HTF_DN   := HTF_BASE - 2.5 * HTF_ATR;
+HTF_BULL_EVT := C > REF(LLV(HTF_UP, 20), 1);
+HTF_BEAR_EVT := C < REF(HHV(HTF_DN, 20), 1);
+HTF_DIR  := IF(BARSLAST(HTF_BULL_EVT) < BARSLAST(HTF_BEAR_EVT), 1, -1);
+
+SHD_BLK_BULL := (SHIELD = 1) AND (HTF_DIR = -1) AND ((C - REF(U_TRK, 1)) < 2.2 * ATR14);
+SHD_BLK_BEAR := (SHIELD = 1) AND (HTF_DIR = 1)  AND ((REF(L_TRK, 1) - C) < 2.2 * ATR14);
+
+PASS_BULL := RAW_BULL AND MOM_BULL AND NOT(SHD_BLK_BULL);
+PASS_BEAR := RAW_BEAR AND MOM_BEAR AND NOT(SHD_BLK_BEAR);
+
+B_LAST := BARSLAST(PASS_BULL);
+S_LAST := BARSLAST(PASS_BEAR);
+MAIN_DIR := IF(B_LAST < S_LAST, 1, -1);
+
+FLIP_BULL := MAIN_DIR = 1  AND REF(MAIN_DIR, 1) = -1;
+FLIP_BEAR := MAIN_DIR = -1 AND REF(MAIN_DIR, 1) = 1;
+
+{--- 5. 三種主結構線型態繪製 ---}
+S_STEP := IF(MAIN_DIR = 1, L_TRK, U_TRK);
+S_DYN  := EMA(S_STEP, 3);
+S_SILK := EMA(S_STEP, 7);
+STRUCT_LINE := IF(LINE_MOD = 1, S_STEP, IF(LINE_MOD = 2, S_DYN, S_SILK));
+
+BULL_LINE : IF(MAIN_DIR = 1,  STRUCT_LINE, DRAWNULL), COLOR00E676, LINETHICK2;
+BEAR_LINE : IF(MAIN_DIR = -1, STRUCT_LINE, DRAWNULL), COLORE0E6ED, LINETHICK2;
+
+DRAWTEXT(FLIP_BULL, L - 0.35 * ATR14, '▲多'), COLOR00E676;
+DRAWTEXT(FLIP_BEAR, H + 0.35 * ATR14, '▼空'), COLORFF2E93;
+DRAWTEXT(RAW_BULL AND MOM_BULL AND SHD_BLK_BULL, L - 0.20 * ATR14, '盾'), COLOR00E5FF;
+DRAWTEXT(RAW_BEAR AND MOM_BEAR AND SHD_BLK_BEAR, H + 0.20 * ATR14, '盾'), COLORE0E6ED;
+
+{--- 6. 極短坐浪金線 & 順勢延續心心 ---}
+F_U := LLV(HL2 + 1.35 * ATR7, 5);
+F_L := HHV(HL2 - 1.35 * ATR7, 5);
+F_DIR := IF(BARSLAST(C > REF(F_U, 1)) < BARSLAST(C < REF(F_L, 1)), 1, -1);
+FAST_GOLD : IF(SHOW_EXT = 1, IF(F_DIR = 1, F_L, F_U), DRAWNULL), COLORFFB300, LINETHICK1;
+
+LWICK := MIN(O, C) - L;
+UWICK := H - MAX(O, C);
+HEART_BULL := SHOW_EXT = 1 AND MAIN_DIR = 1 AND HTF_DIR = 1 AND B_LAST >= 5
+              AND LLV(L, 3) <= STRUCT_LINE + 0.35 * ATR14
+              AND C > O AND C > STRUCT_LINE AND (C > REF(H, 1) OR LWICK >= 1.2 * BODY_SZ)
+              AND RSI7 > REF(RSI7, 1) AND REF(RSI7, 1) < 55 AND (C - STRUCT_LINE <= 1.4 * ATR14);
+
+HEART_BEAR := SHOW_EXT = 1 AND MAIN_DIR = -1 AND HTF_DIR = -1 AND S_LAST >= 5
+              AND HHV(H, 3) >= STRUCT_LINE - 0.35 * ATR14
+              AND C < O AND C < STRUCT_LINE AND (C < REF(L, 1) OR UWICK >= 1.2 * BODY_SZ)
+              AND RSI7 < REF(RSI7, 1) AND REF(RSI7, 1) > 45 AND (STRUCT_LINE - C <= 1.4 * ATR14);
+
+DRAWTEXT(HEART_BULL, L - 0.25 * ATR14, '♥'), COLOR00E676;
+DRAWTEXT(HEART_BEAR, H + 0.25 * ATR14, '♥'), COLORFF2E93;
+
+{--- 7. 結構破壞線 BOS (模式 1 靜態起點) ---}
+BOS_B := REF(LLV(L, 8), BARSLAST(FLIP_BULL));
+BOS_S := REF(HHV(H, 8), BARSLAST(FLIP_BEAR));
+BOS_LINE : IF(SHOW_EXT = 1, IF(MAIN_DIR = 1, BOS_B, BOS_S), DRAWNULL), COLOR9AA5B1, DOTLINE;
+
+{--- 8. 開市水平 ORB (港期 09:15-09:29 / 美盤 09:30-09:44) ---}
+IN_ORB := IF(ORB_MODE = 1, TIME >= 091500 AND TIME <= 092900,
+          IF(ORB_MODE = 2, TIME >= 093000 AND TIME <= 094400, 0));
+ORB_CNT := BARSLAST(IN_ORB AND NOT(REF(IN_ORB, 1))) + 1;
+PH_VAL  := VALUEWHEN(IN_ORB, HHV(H, MAX(ORB_CNT, 1)));
+PL_VAL  := VALUEWHEN(IN_ORB, LLV(L, MAX(ORB_CNT, 1)));
+PM_VAL  := (PH_VAL + PL_VAL) / 2;
+
+ORB_PH : IF(ORB_MODE > 0, PH_VAL, DRAWNULL), COLORFFB300, LINETHICK1;
+ORB_PL : IF(ORB_MODE > 0, PL_VAL, DRAWNULL), COLOR00E5FF, LINETHICK1;
+ORB_PM : IF(ORB_MODE > 0, PM_VAL, DRAWNULL), COLOR9AA5B1, DOTLINE;
+
+{--- 9. 橫行紅箱與 2B 掃邊收回 (無遞歸近似) ---}
+HH7 := HHV(H, 7);
+LL7 := LLV(L, 7);
+RNG7 := HH7 - LL7;
+BOX_OK := RNG7 > 0 AND RNG7 <= 2.0 * ATR14 AND ADX14 < 28 AND HHV(BODY_SZ, 7) <= 0.68 * RNG7;
+BOX_TOP := VALUEWHEN(BOX_OK, HH7);
+BOX_BOT := VALUEWHEN(BOX_OK, LL7);
+BOX_ALIVE := BARSLAST(BOX_OK) <= 30 AND C <= BOX_TOP + 1.2 * ATR14 AND C >= BOX_BOT - 1.2 * ATR14;
+
+RED_TOP : IF(SHOW_BOX = 1 AND BOX_ALIVE, BOX_TOP, DRAWNULL), COLORFF4D6D, DOTLINE;
+RED_BOT : IF(SHOW_BOX = 1 AND BOX_ALIVE, BOX_BOT, DRAWNULL), COLORFF4D6D, DOTLINE;
+
+B2B_BULL := SHOW_BOX = 1 AND BOX_ALIVE AND LLV(L, 3) < BOX_BOT AND C >= BOX_BOT AND C <= BOX_TOP;
+B2B_BEAR := SHOW_BOX = 1 AND BOX_ALIVE AND HHV(H, 3) > BOX_TOP AND C <= BOX_TOP AND C >= BOX_BOT;
+DRAWTEXT(B2B_BULL AND NOT(REF(B2B_BULL, 1)), L - 0.30 * ATR14, '2B▲'), COLORFF4D6D;
+DRAWTEXT(B2B_BEAR AND NOT(REF(B2B_BEAR, 1)), H + 0.30 * ATR14, '2B▼'), COLORFF4D6D;
+
+{--- 10. 兩燭真空裂口 (Gap) 提示 ---}
+GAP_UP := SHOW_EXT = 1 AND L > REF(H, 1);
+GAP_DN := SHOW_EXT = 1 AND H < REF(L, 1);
+DRAWTEXT(GAP_UP, L - 0.12 * ATR14, 'G▲'), COLOR00E676;
+DRAWTEXT(GAP_DN, H + 0.12 * ATR14, 'G▼'), COLORFF2E93;
+
+{--- 11. 頂部 NODRAW 狀態列 ---}
+主向多1空負1 : MAIN_DIR, NODRAW, COLOR00E676;
+上位方向     : HTF_DIR,  NODRAW, COLOR00E5FF;
+結構位       : STRUCT_LINE, NODRAW, COLORFFB300;
+BOS防守位    : IF(MAIN_DIR = 1, BOS_B, BOS_S), NODRAW, COLOR9AA5B1;
+ORB中軸      : PM_VAL, NODRAW, COLORE0E6ED;
+箱型活躍     : BOX_ALIVE, NODRAW, COLORFF4D6D;

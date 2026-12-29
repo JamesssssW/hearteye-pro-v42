@@ -1,0 +1,1181 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © HeartEye Pro v4.2 — Open-Source Non-Repainting Multi-Layer Trading System
+
+//@version=6
+indicator(
+  title="HeartEye Pro v4.2 [Main]",
+  shorttitle="HE v4.2",
+  overlay=true,
+  max_boxes_count=300,
+  max_lines_count=300,
+  max_labels_count=350,
+  max_bars_back=500
+)
+
+// ============================================================================
+// 0. COLOUR PALETTE (HIGH-CONTRAST DARK THEME)
+// ============================================================================
+const color C_BULL      = #00E676
+const color C_BULL_ALT  = #00E5FF
+const color C_BEAR      = #E0E6ED
+const color C_BEAR_NEON = #FF2E93
+const color C_GOLD      = #FFB300
+const color C_RED_BOX   = #FF4D6D
+const color C_PURP_BOX  = #C77DFF
+const color C_BOS       = #9AA5B1
+const color C_HUD_BG    = #11161F
+const color C_HUD_BDR   = #2B3445
+const color C_TEXT_DIM  = #8B97A8
+
+// ============================================================================
+// 1. INPUTS (GROUPED BY ENGINE LAYER)
+// ============================================================================
+const string G0 = "0. 環境與時框設定"
+string i_marketMode = input.string("自動識別", "市場時段模式", options=["自動識別", "港期 (HKT)", "美盤 (NY)", "交易所時間"], group=G0)
+string i_htfBoxMode = input.string("自動上一級", "紫箱高時框", options=["自動上一級", "3", "5", "15", "60"], group=G0)
+
+const string G1 = "1. 核心結構線與動能鎖"
+string i_level      = input.string("4. 極致狙擊 (L4)", "過濾檔位", options=["1. 全景模式 (L1)", "2. 平衡模式 (L2)", "3. 實戰精選 (L3)", "4. 極致狙擊 (L4)"], group=G1)
+string i_lineStyle  = input.string("階梯鎖定線", "結構線型態", options=["階梯鎖定線", "動態軌跡線", "絲滑流光線"], group=G1)
+bool   i_useMomLock = input.bool(true, "啟用主力動能同步鎖", group=G1)
+bool   i_useShield  = input.bool(true, "啟用長浪坐浪護盾 (HTF Shield)", group=G1)
+bool   i_showFast   = input.bool(true, "顯示極短坐浪金線 (<=5m)", group=G1)
+bool   i_showHearts = input.bool(true, "顯示順勢延續心心 (♥)", group=G1)
+
+const string G2 = "2. 結構破壞線 BOS"
+bool   i_showBos    = input.bool(true, "顯示結構破壞線 BOS", group=G2)
+string i_bosMode    = input.string("模式 2：階梯生命線", "BOS 模式", options=["模式 1：靜態起點", "模式 2：階梯生命線"], group=G2)
+int    i_bosPbMin   = input.int(1, "模式 2 回踩最少反色燭數", minval=1, maxval=3, group=G2)
+
+const string G3 = "3. 空間結構 (ORB / VA / Gap / 雙箱 2B)"
+bool   i_showOrb    = input.bool(true, "顯示開市水平 ORB (<=15m)", group=G3)
+bool   i_showVa     = input.bool(true, "顯示內置日內價值區間 (VAH/POC/VAL)", group=G3)
+bool   i_showGap    = input.bool(true, "顯示本圖兩燭真空裂口 (Gap)", group=G3)
+bool   i_show1mGap  = input.bool(true, "啟用今日 1m 未補裂口雷達", group=G3)
+bool   i_showRedBox = input.bool(true, "顯示本圖紅箱與 2B", group=G3)
+bool   i_showPurp   = input.bool(true, "顯示高時框紫箱與雙箱 2B", group=G3)
+string i_2bMode     = input.string("1. 嚴格遞進極值", "正式 2B 比較價模式", options=["1. 嚴格遞進極值", "2. 固定箱沿"], group=G3)
+int    i_2bWindow   = input.int(3, "2B 收回視窗 (棒數)", minval=2, maxval=4, group=G3)
+
+const string G4 = "4. AI Key Level 貼表與點差平移"
+bool   i_showAi     = input.bool(true, "啟用 AI Key Level 區域", group=G4)
+string i_aiTable    = input.text_area("", "貼入 Markdown Key Level 表格", group=G4)
+string i_hsiSymbol  = input.symbol("HKEX:HSI1!", "港指期貨點差基準 (供 HK50 平移)", group=G4)
+float  i_wallAtr    = input.float(0.5, "撞牆貼近判定距離 (× ATR14)", minval=0.1, maxval=2.0, step=0.1, group=G4)
+
+const string G5 = "5. HUD 面板與 Alert 2.0"
+string i_hudMode    = input.string("中號清晰", "右上角 HUD 樣式", options=["中號清晰", "極簡單行", "隱藏"], group=G5)
+bool   i_alFlip     = input.bool(true, "警報：主結構翻多／翻空", group=G5)
+bool   i_alHeart    = input.bool(true, "警報：順勢延續心心", group=G5)
+bool   i_al2b       = input.bool(true, "警報：正式 2B／雙箱 2B", group=G5)
+bool   i_alBos      = input.bool(true, "警報：BOS 階梯推進", group=G5)
+bool   i_alGap1m    = input.bool(true, "警報：觸及 1m 未補裂口", group=G5)
+
+// ============================================================================
+// LAYER 0: ENVIRONMENT & TIMEFRAME GATE
+// ============================================================================
+bool isEnabled = not timeframe.isdwm
+int  tfSec     = timeframe.in_seconds(timeframe.period)
+int  tfMin     = int(math.round(tfSec / 60.0))
+
+string tickerUp = str.upper(syminfo.ticker)
+bool isHkCfd = str.contains(tickerUp, "HK50") or str.contains(tickerUp, "HK33") or str.contains(tickerUp, "HS50") or str.contains(tickerUp, "HKG50")
+bool isHkAuto = isHkCfd or str.contains(tickerUp, "HSI") or str.contains(tickerUp, "MHI") or str.contains(tickerUp, "HSTECH") or str.contains(tickerUp, "HHI") or syminfo.timezone == "Asia/Hong_Kong"
+
+bool isHkMarket = switch i_marketMode
+    "港期 (HKT)" => true
+    "美盤 (NY)"  => false
+    "交易所時間" => false
+    => isHkAuto
+
+string activeTz = switch i_marketMode
+    "港期 (HKT)" => "Asia/Hong_Kong"
+    "美盤 (NY)"  => "America/New_York"
+    "交易所時間" => syminfo.timezone
+    => isHkAuto ? "Asia/Hong_Kong" : "America/New_York"
+
+// Resolve L1-L4 matrix parameters
+[p_atrLen, p_baseEma, p_mult, p_delta, p_volRatio, p_heartCool] = switch i_level
+    "1. 全景模式 (L1)" => [10, 3, 1.6, 0.00, 0.80, 5]
+    "2. 平衡模式 (L2)" => [12, 4, 2.2, 0.05, 0.90, 6]
+    "3. 實戰精選 (L3)" => [14, 5, 2.8, 0.10, 1.00, 8]
+    => [14, 6, 3.4, 0.15, 1.10, 10]
+
+// Auto timeframe mapping for Sec #1 & Sec #2
+string htfDirTf = tfMin <= 3 ? "5" : tfMin <= 5 ? "15" : tfMin <= 15 ? "60" : "240"
+string purpTfAuto = tfMin <= 1 ? "3" : tfMin <= 3 ? "5" : tfMin <= 5 ? "15" : tfMin <= 15 ? "60" : "240"
+string purpTf = i_htfBoxMode == "自動上一級" ? purpTfAuto : i_htfBoxMode
+
+// ============================================================================
+// HELPER FUNCTIONS FOR LAYER 1 (NON-REPAINTING HTF CALCULATIONS)
+// ============================================================================
+f_htfTrendCalc(int atrLen, int baseLen, float mult, float delta) =>
+    float atrV = ta.atr(atrLen)
+    float base = ta.ema(hl2, baseLen)
+    float uRaw = base + mult * atrV
+    float lRaw = base - mult * atrV
+    var float uTrail = na
+    var float lTrail = na
+    var int dir = 1
+    lTrail := na(lTrail[1]) ? lRaw : (close[1] > lTrail[1] ? math.max(lRaw, lTrail[1]) : lRaw)
+    uTrail := na(uTrail[1]) ? uRaw : (close[1] < uTrail[1] ? math.min(uRaw, uTrail[1]) : uRaw)
+    if dir == 1 and close < lTrail - delta * atrV
+        dir := -1
+    else if dir == -1 and close > uTrail + delta * atrV
+        dir := 1
+    [_, _, adxV] = ta.dmi(14, 14)
+    // Index [1] strictly returns the last CLOSED HTF bar (0% repainting with lookahead_on)
+    [dir[1], adxV[1]]
+
+f_htfPurpleBoxCalc(int windowBars, bool strictProg) =>
+    float atr14 = ta.atr(14)
+    [_, _, adx14] = ta.dmi(14, 14)
+    float hh7 = ta.highest(high, 7)
+    float ll7 = ta.lowest(low, 7)
+    float rng7 = hh7 - ll7
+    float maxBody7 = ta.highest(math.abs(close - open), 7)
+    bool boxCond = rng7 > 0 and rng7 <= 2.0 * atr14 and adx14 < 28.0 and maxBody7 <= 0.68 * rng7
+
+    var int boxId = 0
+    var bool active = false
+    var float bTop = na
+    var float bBot = na
+    var int bStartTime = na
+    var int swDir = 0
+    var int swAge = 0
+    var float lastHighExt = na
+    var float lastLowExt = na
+    int sig2b = 0
+
+    // Break out invalidation (2 consecutive closes outside or deep break > 1.2 ATR)
+    if active
+        if close > bTop + 1.2 * atr14 or close < bBot - 1.2 * atr14
+            active := false
+            swDir := 0
+            swAge := 0
+
+    if not active and boxCond
+        boxId += 1
+        active := true
+        bTop := hh7
+        bBot := ll7
+        bStartTime := time[6]
+        swDir := 0
+        swAge := 0
+        lastHighExt := bTop
+        lastLowExt := bBot
+
+    if active
+        float minStep = syminfo.mintick
+        // Bearish 2B check (sweep above top, reclaim inside)
+        float cmpTop = strictProg ? math.max(bTop, nz(lastHighExt, bTop)) + (nz(lastHighExt, bTop) > bTop ? minStep : 0.0) : bTop
+        if high > cmpTop
+            swDir := -1
+            swAge := 0
+            lastHighExt := high
+        // Bullish 2B check (sweep below bottom, reclaim inside)
+        float cmpBot = strictProg ? math.min(bBot, nz(lastLowExt, bBot)) - (nz(lastLowExt, bBot) < bBot ? minStep : 0.0) : bBot
+        if low < cmpBot
+            swDir := 1
+            swAge := 0
+            lastLowExt := low
+
+        if swDir == -1
+            if close <= bTop and close >= bBot and swAge <= windowBars
+                sig2b := -1
+                swDir := 0
+                swAge := 0
+            else
+                swAge += 1
+                if swAge > windowBars
+                    swDir := 0
+        else if swDir == 1
+            if close >= bBot and close <= bTop and swAge <= windowBars
+                sig2b := 1
+                swDir := 0
+                swAge := 0
+            else
+                swAge += 1
+                if swAge > windowBars
+                    swDir := 0
+
+    [boxId[1], active[1], bTop[1], bBot[1], bStartTime[1], sig2b[1]]
+
+// ============================================================================
+// LAYER 1: CROSS-TIMEFRAME & CROSS-SYMBOL DATA (MAX 4 SECURITY CALLS)
+// ============================================================================
+bool isStrict2b = i_2bMode == "1. 嚴格遞進極值"
+
+// Sec #1: Upper Timeframe Direction & ADX
+[htfDirRaw, htfAdxRaw] = request.security(
+  syminfo.tickerid,
+  htfDirTf,
+  f_htfTrendCalc(p_atrLen, p_baseEma, p_mult, p_delta),
+  gaps=barmerge.gaps_off,
+  lookahead=barmerge.lookahead_on
+)
+int   htfDir = nz(htfDirRaw, 1)
+float htfAdx = nz(htfAdxRaw, 0.0)
+
+// Sec #2: Purple Box (Next Higher TF)
+[pBoxId, pBoxActive, pBoxTop, pBoxBot, pBoxStartTime, p2bSigRaw] = request.security(
+  syminfo.tickerid,
+  purpTf,
+  f_htfPurpleBoxCalc(i_2bWindow, isStrict2b),
+  gaps=barmerge.gaps_off,
+  lookahead=barmerge.lookahead_on
+)
+
+// Sec #3: 1m Lower Timeframe Data (Only when chart TF is 2m-1H and radar enabled)
+bool need1mLtf = isEnabled and i_show1mGap and tfMin >= 2 and tfMin <= 60
+array<float> ltf1mHigh = array.new<float>()
+array<float> ltf1mLow  = array.new<float>()
+array<int>   ltf1mTime = array.new<int>()
+if need1mLtf
+    [hArr, lArr, tArr] = request.security_lower_tf(syminfo.tickerid, "1", [high, low, time])
+    ltf1mHigh := hArr
+    ltf1mLow  := lArr
+    ltf1mTime := tArr
+
+// Sec #4: Cross-Symbol Spread Reference (Only on HK50/HK33/HS50/HKG50 with AI table)
+bool needHsiSpread = isEnabled and i_showAi and isHkCfd and str.length(str.trim(i_aiTable)) > 0
+int   hsiTime  = na
+float hsiClose = na
+if needHsiSpread
+    [ht, hc] = request.security(
+      i_hsiSymbol,
+      timeframe.period,
+      [time[1], close[1]],
+      gaps=barmerge.gaps_off,
+      lookahead=barmerge.lookahead_on,
+      ignore_invalid_symbol=true
+    )
+    hsiTime  := ht
+    hsiClose := hc
+
+// Track 9-bar median spread between CFD close and HSI1! close on exact timestamp match
+var array<float> spreadBuf = array.new<float>()
+var float cfdSpreadShift = 0.0
+if needHsiSpread and barstate.isconfirmed and not na(hsiTime) and not na(hsiClose)
+    if hsiTime == time[1] and not na(close[1])
+        float diff = close[1] - hsiClose
+        array.push(spreadBuf, diff)
+        if array.size(spreadBuf) > 9
+            array.shift(spreadBuf)
+        cfdSpreadShift := array.median(spreadBuf)
+
+// ============================================================================
+// CORE SERIES (COMPUTED EVERY BAR IN GLOBAL SCOPE FOR ZERO WARNINGS)
+// ============================================================================
+float atrMain = ta.atr(p_atrLen)
+float atr14   = ta.atr(14)
+float atrFast = ta.atr(7)
+float baseEma = ta.ema(hl2, p_baseEma)
+float ema9    = ta.ema(close, 9)
+float ema21   = ta.ema(close, 21)
+float rsi14   = ta.rsi(close, 14)
+float rsi7    = ta.rsi(close, 7)
+float volSma  = ta.sma(volume, 20)
+[_, _, adx14] = ta.dmi(14, 14)
+float ll3     = ta.lowest(low, 3)
+float hh3     = ta.highest(high, 3)
+float ll8     = ta.lowest(low, 8)
+float hh8     = ta.highest(high, 8)
+float hh7     = ta.highest(high, 7)
+float ll7     = ta.lowest(low, 7)
+float maxBody7 = ta.highest(math.abs(close - open), 7)
+
+// Detect whether instrument has real volume
+bool hasVolume = not na(volume) and nz(volSma, 0.0) > 0.0
+
+// FIFO label pool to guarantee <= max_labels_count
+var array<label> labelPool = array.new<label>()
+f_pushLabel(label lbl, int maxKeep) =>
+    if not na(lbl)
+        array.push(labelPool, lbl)
+        while array.size(labelPool) > maxKeep
+            label.delete(array.shift(labelPool))
+
+// ============================================================================
+// LAYER 2: CORE TREND, MOMENTUM LOCK, HTF SHIELD, GOLD LINE, HEARTS, BOS
+// ============================================================================
+var float uTrail   = na
+var float lTrail   = na
+var int   mainDir  = 1
+var float sStep    = na
+var float sDyn     = na
+var float sSilk    = na
+var int   sameDirBars = 0
+var int   barsSinceHeart = 999
+var int   shieldInterceptCount = 0
+
+// Fast gold line state (<=5m)
+var float fUTrail = na
+var float fLTrail = na
+var int   fastDir = 1
+var float fastLine = na
+
+// BOS state
+var float bosLevel = na
+var bool  pbActive = false
+var int   pbCount  = 0
+var float pbExt    = na
+var float pbTrig   = na
+var float waveExt  = na
+var line  bosActiveLine = na
+var array<line> bosLinePool = array.new<line>()
+
+// Per-bar confirmed event flags (reset each bar)
+bool evFlipBull   = false
+bool evFlipBear   = false
+bool evShieldBull = false
+bool evShieldBear = false
+bool evHeartBull  = false
+bool evHeartBear  = false
+bool evBosAdvance = false
+
+if isEnabled and barstate.isconfirmed
+    float uRaw = baseEma + p_mult * atrMain
+    float lRaw = baseEma - p_mult * atrMain
+
+    if na(lTrail) or na(uTrail)
+        lTrail := lRaw
+        uTrail := uRaw
+    else if mainDir == 1
+        lTrail := math.max(lRaw, lTrail)
+        uTrail := uRaw
+    else
+        uTrail := math.min(uRaw, uTrail)
+        lTrail := lRaw
+
+    bool candBull = mainDir == -1 and close > uTrail + p_delta * atrMain
+    bool candBear = mainDir ==  1 and close < lTrail - p_delta * atrMain
+
+    // Momentum Lock evaluation
+    float rngBar = math.max(high - low, syminfo.mintick)
+    float bodySz = math.abs(close - open)
+    bool bodyOk  = (bodySz / rngBar >= 0.35) and (bodySz / math.max(atr14, syminfo.mintick) >= 0.25)
+    bool volAdxOk = hasVolume ? ((volume / volSma >= p_volRatio) or (adx14 >= 18.0)) : (adx14 >= 18.0)
+
+    bool momBullOk = not i_useMomLock or (close > open and bodyOk and (ema9 > ema21 or rsi14 > 52.0) and volAdxOk) or (close - uTrail >= 1.5 * atr14)
+    bool momBearOk = not i_useMomLock or (close < open and bodyOk and (ema9 < ema21 or rsi14 < 48.0) and volAdxOk) or (lTrail - close >= 1.5 * atr14)
+
+    bool passBull = candBull and momBullOk
+    bool passBear = candBear and momBearOk
+
+    // HTF Shield evaluation
+    if passBull
+        bool againstHtf = i_useShield and htfDir == -1
+        float breakDist = close - uTrail
+        if againstHtf and breakDist < 2.2 * atr14
+            passBull := false
+            evShieldBull := true
+            shieldInterceptCount += 1
+    if passBear
+        bool againstHtf = i_useShield and htfDir == 1
+        float breakDist = lTrail - close
+        if againstHtf and breakDist < 2.2 * atr14
+            passBear := false
+            evShieldBear := true
+            shieldInterceptCount += 1
+
+    bool flipped = false
+    if passBull
+        mainDir := 1
+        lTrail := lRaw
+        evFlipBull := true
+        flipped := true
+        sameDirBars := 1
+    else if passBear
+        mainDir := -1
+        uTrail := uRaw
+        evFlipBear := true
+        flipped := true
+        sameDirBars := 1
+    else
+        sameDirBars += 1
+
+    // Step / Dynamic / Silk structure line (hard reset on flip bar to prevent diagonal drag)
+    sStep := mainDir == 1 ? lTrail : uTrail
+    if flipped or na(sDyn) or na(sSilk)
+        sDyn  := sStep
+        sSilk := sStep
+    else
+        sDyn  := 0.50 * sStep + 0.50 * sDyn
+        sSilk := 0.25 * sStep + 0.75 * sSilk
+
+    // Fast Gold Line (<= 5m)
+    if tfMin <= 5
+        float fuRaw = hl2 + 1.35 * atrFast
+        float flRaw = hl2 - 1.35 * atrFast
+        fLTrail := na(fLTrail) ? flRaw : (close[1] > fLTrail ? math.max(flRaw, fLTrail) : flRaw)
+        fUTrail := na(fUTrail) ? fuRaw : (close[1] < fUTrail ? math.min(fuRaw, fUTrail) : fuRaw)
+        if fastDir == 1 and close < fLTrail
+            fastDir := -1
+        else if fastDir == -1 and close > fUTrail
+            fastDir := 1
+        fastLine := fastDir == 1 ? fLTrail : fUTrail
+    else
+        fastLine := na
+
+    // Trend Continuation Hearts (5-point confluence)
+    barsSinceHeart += 1
+    float activeStruct = i_lineStyle == "階梯鎖定線" ? sStep : i_lineStyle == "動態軌跡線" ? sDyn : sSilk
+    float lowerWick = math.min(open, close) - low
+    float upperWick = high - math.max(open, close)
+
+    if i_showHearts and not flipped and sameDirBars >= 5 and barsSinceHeart >= p_heartCool
+        if mainDir == 1 and htfDir == 1
+            bool h2 = ll3 <= activeStruct + 0.35 * atr14
+            bool h3 = close > open and close > activeStruct and (close > high[1] or lowerWick >= 1.2 * bodySz)
+            bool h4 = rsi7 > rsi7[1] and rsi7[1] < 55.0 and (close - activeStruct <= 1.4 * atr14)
+            if h2 and h3 and h4
+                evHeartBull := true
+                barsSinceHeart := 0
+        else if mainDir == -1 and htfDir == -1
+            bool h2 = hh3 >= activeStruct - 0.35 * atr14
+            bool h3 = close < open and close < activeStruct and (close < low[1] or upperWick >= 1.2 * bodySz)
+            bool h4 = rsi7 < rsi7[1] and rsi7[1] > 45.0 and (activeStruct - close <= 1.4 * atr14)
+            if h2 and h3 and h4
+                evHeartBear := true
+                barsSinceHeart := 0
+
+    // BOS Engine (Mode 1 Static Origin / Mode 2 Step Lifeline with 1.8x ATR guardrail)
+    if flipped
+        bosLevel := mainDir == 1 ? ll8 : hh8
+        waveExt  := mainDir == 1 ? high : low
+        pbActive := false
+        pbCount  := 0
+        pbExt    := na
+        pbTrig   := na
+        if i_showBos
+            bosActiveLine := line.new(bar_index, bosLevel, bar_index + 1, bosLevel, color=C_BOS, style=line.style_dashed, width=1)
+            array.push(bosLinePool, bosActiveLine)
+            if array.size(bosLinePool) > 40
+                line.delete(array.shift(bosLinePool))
+    else if not na(bosLevel)
+        if i_bosMode == "模式 2：階梯生命線"
+            if mainDir == 1
+                if close < open
+                    if not pbActive
+                        pbActive := true
+                        pbCount  := 1
+                        pbExt    := low
+                        pbTrig   := waveExt
+                    else
+                        pbCount += 1
+                        pbExt   := math.min(pbExt, low)
+                else
+                    if pbActive and pbCount >= i_bosPbMin and close > pbTrig
+                        float bCand = math.min(pbExt, close - 1.8 * atr14)
+                        if bCand > bosLevel
+                            bosLevel := bCand
+                            evBosAdvance := true
+                            if i_showBos
+                                bosActiveLine := line.new(bar_index, bosLevel, bar_index + 1, bosLevel, color=C_BOS, style=line.style_dashed, width=1)
+                                array.push(bosLinePool, bosActiveLine)
+                                if array.size(bosLinePool) > 40
+                                    line.delete(array.shift(bosLinePool))
+                        pbActive := false
+                        pbCount  := 0
+                        waveExt  := high
+                    else if not pbActive
+                        waveExt := math.max(nz(waveExt, high), high)
+            else
+                if close > open
+                    if not pbActive
+                        pbActive := true
+                        pbCount  := 1
+                        pbExt    := high
+                        pbTrig   := waveExt
+                    else
+                        pbCount += 1
+                        pbExt   := math.max(pbExt, high)
+                else
+                    if pbActive and pbCount >= i_bosPbMin and close < pbTrig
+                        float bCand = math.max(pbExt, close + 1.8 * atr14)
+                        if bCand < bosLevel
+                            bosLevel := bCand
+                            evBosAdvance := true
+                            if i_showBos
+                                bosActiveLine := line.new(bar_index, bosLevel, bar_index + 1, bosLevel, color=C_BOS, style=line.style_dashed, width=1)
+                                array.push(bosLinePool, bosActiveLine)
+                                if array.size(bosLinePool) > 40
+                                    line.delete(array.shift(bosLinePool))
+                        pbActive := false
+                        pbCount  := 0
+                        waveExt  := low
+                    else if not pbActive
+                        waveExt := math.min(nz(waveExt, low), low)
+
+        if i_showBos and not na(bosActiveLine)
+            line.set_x2(bosActiveLine, bar_index)
+
+    // Draw Confirmed Signal Labels (FIFO managed)
+    if evFlipBull
+        f_pushLabel(label.new(bar_index, low - 0.35 * atr14, "▲ 多", style=label.style_label_up, color=C_BULL, textcolor=#0B0F14, size=size.small), 120)
+    if evFlipBear
+        f_pushLabel(label.new(bar_index, high + 0.35 * atr14, "▼ 空", style=label.style_label_down, color=C_BEAR_NEON, textcolor=#FFFFFF, size=size.small), 120)
+    if evShieldBull
+        f_pushLabel(label.new(bar_index, low - 0.20 * atr14, "🛡", style=label.style_none, textcolor=C_BULL_ALT, size=size.tiny), 120)
+    if evShieldBear
+        f_pushLabel(label.new(bar_index, high + 0.20 * atr14, "🛡", style=label.style_none, textcolor=C_BEAR, size=size.tiny), 120)
+    if evHeartBull
+        f_pushLabel(label.new(bar_index, low - 0.25 * atr14, "♥", style=label.style_none, textcolor=C_BULL, size=size.small), 120)
+    if evHeartBear
+        f_pushLabel(label.new(bar_index, high + 0.25 * atr14, "♥", style=label.style_none, textcolor=C_BEAR_NEON, size=size.small), 120)
+
+// Plot Main Structure Line & Fast Gold Line
+float plotMainLine = not isEnabled ? na : (i_lineStyle == "階梯鎖定線" ? sStep : i_lineStyle == "動態軌跡線" ? sDyn : sSilk)
+color plotMainCol  = mainDir == 1 ? C_BULL : C_BEAR
+bool  isFlipBarNow = evFlipBull or evFlipBear
+plot(plotMainLine, "HeartEye 主結構線", color=isFlipBarNow ? color.new(plotMainCol, 100) : plotMainCol, linewidth=2, style=plot.style_line)
+plot(isEnabled and i_showFast and tfMin <= 5 ? fastLine : na, "極短坐浪金線", color=C_GOLD, linewidth=1, style=plot.style_line)
+
+// ============================================================================
+// LAYER 3A: ORB OPENING RANGE (<=15m) & BUILT-IN INTRADAY VALUE AREA (VAH/POC/VAL)
+// ============================================================================
+int curHour = hour(time, activeTz)
+int curMin  = minute(time, activeTz)
+int curHM   = curHour * 100 + curMin
+int curDay  = dayofmonth(time, activeTz) + month(time, activeTz) * 100 + year(time, activeTz) * 10000
+
+// Session start detection (HKT 09:15 / NY 09:30)
+bool isHkRth     = (curHM >= 915 and curHM < 1200) or (curHM >= 1300 and curHM < 1630)
+bool isOrbWindow = isHkMarket ? (curHM >= 915 and curHM <= 929) : (curHM >= 930 and curHM <= 944)
+bool isSessionStart = isHkMarket ? (curHM >= 915 and (nz(curHM[1], 0) < 915 or curDay != nz(curDay[1], 0))) : (curHM >= 930 and (nz(curHM[1], 0) < 930 or curDay != nz(curDay[1], 0)))
+
+var float orbHigh = na
+var float orbLow  = na
+var float orbMid  = na
+var line  lnPh = na
+var line  lnPl = na
+var line  lnPm = na
+var label lbPh = na
+var label lbPl = na
+
+// Intraday 30-Bin Value Area Profile
+const int VA_BINS = 30
+var float vaSessHigh = na
+var float vaSessLow  = na
+var array<float> vaPrices = array.new<float>()
+var array<float> vaWeights = array.new<float>()
+var float vahVal = na
+var float pocVal = na
+var float valVal = na
+var line  lnVah = na
+var line  lnPoc = na
+var line  lnVal = na
+
+if isEnabled and barstate.isconfirmed
+    if isSessionStart
+        // Reset ORB
+        orbHigh := isOrbWindow ? high : na
+        orbLow  := isOrbWindow ? low  : na
+        orbMid  := isOrbWindow ? hl2  : na
+        // Reset Intraday VA
+        vaSessHigh := high
+        vaSessLow  := low
+        array.clear(vaPrices)
+        array.clear(vaWeights)
+        vahVal := na
+        pocVal := na
+        valVal := na
+        if i_showOrb and tfMin <= 15
+            line.delete(lnPh)
+            line.delete(lnPl)
+            line.delete(lnPm)
+            label.delete(lbPh)
+            label.delete(lbPl)
+            lnPh := line.new(bar_index, high, bar_index + 1, high, color=C_GOLD, width=1)
+            lnPl := line.new(bar_index, low,  bar_index + 1, low,  color=C_BULL_ALT, width=1)
+            lnPm := line.new(bar_index, hl2,  bar_index + 1, hl2,  color=color.new(C_TEXT_DIM, 35), style=line.style_dotted, width=1)
+            lbPh := label.new(bar_index, high, "PH", style=label.style_none, textcolor=C_GOLD, size=size.tiny)
+            lbPl := label.new(bar_index, low,  "PL", style=label.style_none, textcolor=C_BULL_ALT, size=size.tiny)
+        if i_showVa
+            line.delete(lnVah)
+            line.delete(lnPoc)
+            line.delete(lnVal)
+            lnVah := line.new(bar_index, high, bar_index + 1, high, color=color.new(C_PURP_BOX, 20), style=line.style_dashed, width=1)
+            lnPoc := line.new(bar_index, hl2,  bar_index + 1, hl2,  color=C_GOLD, style=line.style_solid, width=1)
+            lnVal := line.new(bar_index, low,  bar_index + 1, low,  color=color.new(C_BULL_ALT, 20), style=line.style_dashed, width=1)
+
+    // Update ORB during opening 15-min window
+    if isOrbWindow
+        orbHigh := na(orbHigh) ? high : math.max(orbHigh, high)
+        orbLow  := na(orbLow)  ? low  : math.min(orbLow, low)
+        orbMid  := (orbHigh + orbLow) * 0.5
+
+    if i_showOrb and tfMin <= 15 and not na(orbHigh) and not na(lnPh)
+        line.set_y1(lnPh, orbHigh)
+        line.set_y2(lnPh, orbHigh)
+        line.set_x2(lnPh, bar_index + 2)
+        line.set_y1(lnPl, orbLow)
+        line.set_y2(lnPl, orbLow)
+        line.set_x2(lnPl, bar_index + 2)
+        line.set_y1(lnPm, orbMid)
+        line.set_y2(lnPm, orbMid)
+        line.set_x2(lnPm, bar_index + 2)
+        label.set_xy(lbPh, bar_index + 2, orbHigh)
+        label.set_xy(lbPl, bar_index + 2, orbLow)
+
+    // Accumulate Intraday VA samples
+    if i_showVa
+        vaSessHigh := na(vaSessHigh) ? high : math.max(vaSessHigh, high)
+        vaSessLow  := na(vaSessLow)  ? low  : math.min(vaSessLow, low)
+        array.push(vaPrices, hlc3)
+        array.push(vaWeights, hasVolume ? math.max(volume, 1.0) : 1.0)
+        if array.size(vaPrices) > 400
+            array.shift(vaPrices)
+            array.shift(vaWeights)
+
+        float vaSpan = vaSessHigh - vaSessLow
+        if vaSpan > syminfo.mintick and array.size(vaPrices) >= 3
+            array<float> bins = array.new<float>(VA_BINS, 0.0)
+            float step = vaSpan / VA_BINS
+            float totalW = 0.0
+            for i = 0 to array.size(vaPrices) - 1
+                float p = array.get(vaPrices, i)
+                float w = array.get(vaWeights, i)
+                int idx = math.min(VA_BINS - 1, math.max(0, int(math.floor((p - vaSessLow) / step))))
+                array.set(bins, idx, array.get(bins, idx) + w)
+                totalW += w
+            int pocIdx = 0
+            float pocW = -1.0
+            for b = 0 to VA_BINS - 1
+                float bw = array.get(bins, b)
+                if bw > pocW
+                    pocW := bw
+                    pocIdx := b
+            float targetW = totalW * 0.70
+            float accW = pocW
+            int hiIdx = pocIdx
+            int loIdx = pocIdx
+            while accW < targetW and (hiIdx < VA_BINS - 1 or loIdx > 0)
+                float upW = hiIdx < VA_BINS - 1 ? array.get(bins, hiIdx + 1) : -1.0
+                float dnW = loIdx > 0 ? array.get(bins, loIdx - 1) : -1.0
+                if upW >= dnW and hiIdx < VA_BINS - 1
+                    hiIdx += 1
+                    accW += upW
+                else if loIdx > 0
+                    loIdx -= 1
+                    accW += dnW
+                else
+                    break
+            pocVal := vaSessLow + (pocIdx + 0.5) * step
+            vahVal := vaSessLow + (hiIdx + 1.0) * step
+            valVal := vaSessLow + loIdx * step
+            if not na(lnVah)
+                line.set_y1(lnVah, vahVal)
+                line.set_y2(lnVah, vahVal)
+                line.set_x2(lnVah, bar_index + 2)
+                line.set_y1(lnPoc, pocVal)
+                line.set_y2(lnPoc, pocVal)
+                line.set_x2(lnPoc, bar_index + 2)
+                line.set_y1(lnVal, valVal)
+                line.set_y2(lnVal, valVal)
+                line.set_x2(lnVal, bar_index + 2)
+
+// ============================================================================
+// LAYER 3B: 2-CANDLE VACUUM GAP (TRIM 20 BARS + PARTIAL FILL) & 1M GAP RADAR
+// ============================================================================
+var array<box>   gapBoxes = array.new<box>()
+var array<float> gapTops  = array.new<float>()
+var array<float> gapBots  = array.new<float>()
+var array<int>   gapDirs  = array.new<int>()
+
+if isEnabled and i_showGap and barstate.isconfirmed and bar_index > 22
+    // 1. Update / shrink / remove existing gaps
+    int gIdx = array.size(gapBoxes) - 1
+    while gIdx >= 0
+        box   gb = array.get(gapBoxes, gIdx)
+        float gt = array.get(gapTops, gIdx)
+        float gbt = array.get(gapBots, gIdx)
+        int   gd = array.get(gapDirs, gIdx)
+        bool filled = false
+        if gd == 1
+            if low <= gbt
+                filled := true
+            else if low < gt
+                gt := low
+                array.set(gapTops, gIdx, gt)
+                box.set_top(gb, gt)
+        else
+            if high >= gt
+                filled := true
+            else if high > gbt
+                gbt := high
+                array.set(gapBots, gIdx, gbt)
+                box.set_bottom(gb, gbt)
+        if filled or (gt - gbt) < syminfo.mintick
+            box.delete(gb)
+            array.remove(gapBoxes, gIdx)
+            array.remove(gapTops, gIdx)
+            array.remove(gapBots, gIdx)
+            array.remove(gapDirs, gIdx)
+        else
+            box.set_right(gb, bar_index + 2)
+        gIdx -= 1
+
+    // 2. Detect new 2-candle vacuum gap & trim against past 20 bars' wicks
+    if low > high[1]
+        float newBot = high[1]
+        float newTop = low
+        for k = 2 to 20
+            if high[k] > newBot and low[k] < newTop
+                if high[k] < newTop
+                    newBot := math.max(newBot, high[k])
+                else if low[k] > newBot
+                    newTop := math.min(newTop, low[k])
+                else
+                    newBot := newTop
+                    break
+        if newTop - newBot >= syminfo.mintick
+            box nb = box.new(bar_index - 1, newTop, bar_index + 2, newBot, border_color=color.new(C_BULL, 55), bgcolor=color.new(C_BULL, 86))
+            array.push(gapBoxes, nb)
+            array.push(gapTops, newTop)
+            array.push(gapBots, newBot)
+            array.push(gapDirs, 1)
+    else if high < low[1]
+        float newTop = low[1]
+        float newBot = high
+        for k = 2 to 20
+            if high[k] > newBot and low[k] < newTop
+                if low[k] > newBot
+                    newTop := math.min(newTop, low[k])
+                else if high[k] < newTop
+                    newBot := math.max(newBot, high[k])
+                else
+                    newTop := newBot
+                    break
+        if newTop - newBot >= syminfo.mintick
+            box nb = box.new(bar_index - 1, newTop, bar_index + 2, newBot, border_color=color.new(C_BEAR_NEON, 55), bgcolor=color.new(C_BEAR_NEON, 86))
+            array.push(gapBoxes, nb)
+            array.push(gapTops, newTop)
+            array.push(gapBots, newBot)
+            array.push(gapDirs, -1)
+
+    while array.size(gapBoxes) > 10
+        box.delete(array.shift(gapBoxes))
+        array.shift(gapTops)
+        array.shift(gapBots)
+        array.shift(gapDirs)
+
+// Today's 1m Unfilled Gap Radar (HK: add only in RTH 09:15-12:00 & 13:00-16:30, night only fills, clear at 09:15)
+var array<float> g1mTops = array.new<float>()
+var array<float> g1mBots = array.new<float>()
+var array<int>   g1mDirs = array.new<int>()
+var float prev1mH = na
+var float prev1mL = na
+bool evTouch1mGap = false
+
+if isEnabled and i_show1mGap and barstate.isconfirmed
+    if isSessionStart
+        array.clear(g1mTops)
+        array.clear(g1mBots)
+        array.clear(g1mDirs)
+        prev1mH := na
+        prev1mL := na
+
+    // Process either native 1m bar or Sec #3 array
+    int cnt1m = tfMin == 1 ? 1 : array.size(ltf1mHigh)
+    for j = 0 to cnt1m - 1
+        float h1 = tfMin == 1 ? high : array.get(ltf1mHigh, j)
+        float l1 = tfMin == 1 ? low  : array.get(ltf1mLow, j)
+        int   t1 = tfMin == 1 ? time : array.get(ltf1mTime, j)
+        int   hm1 = hour(t1, activeTz) * 100 + minute(t1, activeTz)
+        bool  canAdd1m = isHkMarket ? ((hm1 >= 915 and hm1 < 1200) or (hm1 >= 1300 and hm1 < 1630)) : (hm1 >= 930 and hm1 < 1600)
+
+        // Fill existing 1m gaps
+        int k = array.size(g1mTops) - 1
+        while k >= 0
+            float gt = array.get(g1mTops, k)
+            float gb = array.get(g1mBots, k)
+            int   gd = array.get(g1mDirs, k)
+            if l1 <= gt and h1 >= gb
+                evTouch1mGap := true
+            bool done = false
+            if gd == 1
+                if l1 <= gb
+                    done := true
+                else if l1 < gt
+                    array.set(g1mTops, k, l1)
+            else
+                if h1 >= gt
+                    done := true
+                else if h1 > gb
+                    array.set(g1mBots, k, h1)
+            if done or (array.get(g1mTops, k) - array.get(g1mBots, k)) < syminfo.mintick
+                array.remove(g1mTops, k)
+                array.remove(g1mBots, k)
+                array.remove(g1mDirs, k)
+            k -= 1
+
+        // Add new 1m gap if in allowed session
+        if canAdd1m and not na(prev1mH) and not na(prev1mL)
+            if l1 > prev1mH
+                array.push(g1mTops, l1)
+                array.push(g1mBots, prev1mH)
+                array.push(g1mDirs, 1)
+            else if h1 < prev1mL
+                array.push(g1mTops, prev1mL)
+                array.push(g1mBots, h1)
+                array.push(g1mDirs, -1)
+            while array.size(g1mTops) > 15
+                array.shift(g1mTops)
+                array.shift(g1mBots)
+                array.shift(g1mDirs)
+        prev1mH := h1
+        prev1mL := l1
+
+// ============================================================================
+// LAYER 3C: RED & PURPLE DUAL CONSOLIDATION BOXES + FORMAL 2B FSM
+// ============================================================================
+var array<box> redBoxPool = array.new<box>()
+var box   curRedBox   = na
+var bool  redActive   = false
+var float redTop      = na
+var float redBot      = na
+var int   redSwDir    = 0
+var int   redSwAge    = 0
+var float redLastHi   = na
+var float redLastLo   = na
+var line  redSwLine   = na
+
+var box   curPurpBox  = na
+var int   lastPurpId  = 0
+
+bool evRed2bBull  = false
+bool evRed2bBear  = false
+bool evPurp2bBull = false
+bool evPurp2bBear = false
+bool evDual2bBull = false
+bool evDual2bBear = false
+
+if isEnabled and barstate.isconfirmed
+    // Purple Box rendering from Sec #2
+    if i_showPurp and pBoxActive and not na(pBoxTop) and not na(pBoxBot)
+        if pBoxId != lastPurpId
+            lastPurpId := pBoxId
+            box.delete(curPurpBox)
+            curPurpBox := box.new(bar_index - 2, pBoxTop, bar_index + 2, pBoxBot, border_color=C_PURP_BOX, border_width=1, bgcolor=color.new(C_PURP_BOX, 88))
+        else if not na(curPurpBox)
+            box.set_top(curPurpBox, pBoxTop)
+            box.set_bottom(curPurpBox, pBoxBot)
+            box.set_right(curPurpBox, bar_index + 2)
+    else if not pBoxActive and not na(curPurpBox)
+        box.delete(curPurpBox)
+        curPurpBox := na
+
+    // Purple 2B edge-trigger on change
+    if i_showPurp
+        if p2bSigRaw == 1 and nz(p2bSigRaw[1], 0) != 1
+            evPurp2bBull := true
+        else if p2bSigRaw == -1 and nz(p2bSigRaw[1], 0) != -1
+            evPurp2bBear := true
+
+    // Red Box FSM (current TF)
+    if i_showRedBox
+        if redActive
+            if close > redTop + 1.2 * atr14 or close < redBot - 1.2 * atr14
+                redActive := false
+                redSwDir  := 0
+                redSwAge  := 0
+
+        float rng7 = hh7 - ll7
+        bool redCond = rng7 > 0 and rng7 <= 2.0 * atr14 and adx14 < 28.0 and maxBody7 <= 0.68 * rng7
+        if not redActive and redCond
+            redActive := true
+            redTop    := hh7
+            redBot    := ll7
+            redSwDir  := 0
+            redSwAge  := 0
+            redLastHi := redTop
+            redLastLo := redBot
+            curRedBox := box.new(bar_index - 6, redTop, bar_index + 1, redBot, border_color=C_RED_BOX, border_width=1, bgcolor=color.new(C_RED_BOX, 88))
+            array.push(redBoxPool, curRedBox)
+            if array.size(redBoxPool) > 10
+                box.delete(array.shift(redBoxPool))
+
+        if redActive
+            if not na(curRedBox)
+                box.set_right(curRedBox, bar_index + 1)
+
+            float cmpTop = isStrict2b ? (redLastHi > redTop ? redLastHi + syminfo.mintick : redTop) : redTop
+            float cmpBot = isStrict2b ? (redLastLo < redBot ? redLastLo - syminfo.mintick : redBot) : redBot
+
+            if high > cmpTop
+                redSwDir  := -1
+                redSwAge  := 0
+                redLastHi := high
+                f_pushLabel(label.new(bar_index, high + 0.15 * atr14, "S", style=label.style_none, textcolor=C_RED_BOX, size=size.tiny), 120)
+                line.delete(redSwLine)
+                redSwLine := line.new(bar_index, cmpTop, bar_index + i_2bWindow, cmpTop, color=color.new(C_RED_BOX, 40), style=line.style_dotted)
+            if low < cmpBot
+                redSwDir  := 1
+                redSwAge  := 0
+                redLastLo := low
+                f_pushLabel(label.new(bar_index, low - 0.15 * atr14, "S", style=label.style_none, textcolor=C_BULL, size=size.tiny), 120)
+                line.delete(redSwLine)
+                redSwLine := line.new(bar_index, cmpBot, bar_index + i_2bWindow, cmpBot, color=color.new(C_BULL, 40), style=line.style_dotted)
+
+            if redSwDir == -1
+                if close <= redTop and close >= redBot and redSwAge <= i_2bWindow
+                    evRed2bBear := true
+                    redSwDir := 0
+                    redSwAge := 0
+                else
+                    redSwAge += 1
+                    if redSwAge > i_2bWindow
+                        redSwDir := 0
+            else if redSwDir == 1
+                if close >= redBot and close <= redTop and redSwAge <= i_2bWindow
+                    evRed2bBull := true
+                    redSwDir := 0
+                    redSwAge := 0
+                else
+                    redSwAge += 1
+                    if redSwAge > i_2bWindow
+                        redSwDir := 0
+
+    // Merge Red + Purple same-bar same-direction into Dual-Box 2B
+    if evRed2bBull and evPurp2bBull
+        evDual2bBull := true
+        f_pushLabel(label.new(bar_index, low - 0.45 * atr14, "雙箱 2B ▲", style=label.style_label_up, color=C_PURP_BOX, textcolor=#FFFFFF, size=size.small), 120)
+    else
+        if evRed2bBull
+            f_pushLabel(label.new(bar_index, low - 0.35 * atr14, "2B ▲", style=label.style_label_up, color=C_RED_BOX, textcolor=#FFFFFF, size=size.tiny), 120)
+        if evPurp2bBull
+            f_pushLabel(label.new(bar_index, low - 0.40 * atr14, "紫2B ▲", style=label.style_label_up, color=C_PURP_BOX, textcolor=#FFFFFF, size=size.tiny), 120)
+
+    if evRed2bBear and evPurp2bBear
+        evDual2bBear := true
+        f_pushLabel(label.new(bar_index, high + 0.45 * atr14, "雙箱 2B ▼", style=label.style_label_down, color=C_PURP_BOX, textcolor=#FFFFFF, size=size.small), 120)
+    else
+        if evRed2bBear
+            f_pushLabel(label.new(bar_index, high + 0.35 * atr14, "2B ▼", style=label.style_label_down, color=C_RED_BOX, textcolor=#FFFFFF, size=size.tiny), 120)
+        if evPurp2bBear
+            f_pushLabel(label.new(bar_index, high + 0.40 * atr14, "紫2B ▼", style=label.style_label_down, color=C_PURP_BOX, textcolor=#FFFFFF, size=size.tiny), 120)
+
+// ============================================================================
+// LAYER 3D: AI KEY LEVEL MARKDOWN PARSER (PARSED ONCE ON barstate.isfirst)
+// ============================================================================
+var array<string> aiNames  = array.new<string>()
+var array<float>  aiHiRaw  = array.new<float>()
+var array<float>  aiLoRaw  = array.new<float>()
+var array<int>    aiTypes  = array.new<int>() // 1=Support, -1=Resistance, 0=Pivot
+var array<box>    aiBoxes  = array.new<box>()
+var array<line>   aiLines  = array.new<line>()
+var array<label>  aiLabels = array.new<label>()
+
+f_cleanStr(string s) =>
+    string r = str.replace_all(s, "**", "")
+    r := str.replace_all(r, "｜", "|")
+    r := str.replace_all(r, "～", "-")
+    r := str.replace_all(r, "~", "-")
+    r := str.replace_all(r, "—", "-")
+    r := str.replace_all(r, "–", "-")
+    r := str.replace_all(r, "，", "")
+    r := str.replace_all(r, ",", "")
+    str.trim(r)
+
+f_sectionMatches(string secTag) =>
+    string t = str.upper(str.trim(secTag))
+    bool ok = false
+    if t == "" or t == "ALL"
+        ok := true
+    else if str.contains(tickerUp, t)
+        ok := true
+    else if (t == "HSI" or t == "HSI1!") and (isHkCfd or str.contains(tickerUp, "HSI") or str.contains(tickerUp, "MHI"))
+        ok := true
+    else if (t == "NQ" or t == "NQ1!") and (str.contains(tickerUp, "NQ") or str.contains(tickerUp, "NAS100") or str.contains(tickerUp, "US100"))
+        ok := true
+    else if (t == "ES" or t == "ES1!") and (str.contains(tickerUp, "ES") or str.contains(tickerUp, "SPX") or str.contains(tickerUp, "US500"))
+        ok := true
+    else if (t == "GC" or t == "GC1!" or t == "XAU") and (str.contains(tickerUp, "GC") or str.contains(tickerUp, "XAU"))
+        ok := true
+    ok
+
+if barstate.isfirst and i_showAi and str.length(str.trim(i_aiTable)) > 0
+    array<string> lines = str.split(i_aiTable, "\n")
+    string curSec = ""
+    for i = 0 to array.size(lines) - 1
+        string ln = f_cleanStr(array.get(lines, i))
+        if str.length(ln) == 0
+            continue
+        // Detect [SYMBOL] section header
+        if str.startswith(ln, "[") and str.contains(ln, "]")
+            int endIdx = str.pos(ln, "]")
+            curSec := str.substring(ln, 1, endIdx)
+            continue
+        if not f_sectionMatches(curSec)
+            continue
+        if not str.contains(ln, "|")
+            continue
+        // Skip markdown divider or header rows
+        if str.contains(ln, "---")
+            continue
+        array<string> cols = str.split(ln, "|")
+        array<string> cleanCols = array.new<string>()
+        for c = 0 to array.size(cols) - 1
+            string cell = str.trim(array.get(cols, c))
+            if str.length(cell) > 0
+                array.push(cleanCols, cell)
+        if array.size(cleanCols) < 2
+            continue
+        string col0 = array.get(cleanCols, 0)
+        string col1 = array.get(cleanCols, 1)
+        string col2 = array.size(cleanCols) >= 3 ? array.get(cleanCols, 2) : ""
+
+        // Extract price or price range from col1 (fallback col0)
+        string priceCell = col1
+        string nameCell  = col0 + (str.length(col2) > 0 ? " " + col2 : "")
+        float p1 = na
+        float p2 = na
+        if str.contains(priceCell, "-")
+            array<string> rngParts = str.split(priceCell, "-")
+            if array.size(rngParts) >= 2
+                p1 := str.tonumber(str.trim(array.get(rngParts, 0)))
+                p2 := str.tonumber(str.trim(array.get(rngParts, 1)))
+        else
+            p1 := str.tonumber(priceCell)
+            p2 := p1
+
+        if not na(p1) and not na(p2) and array.size(aiNames) < 30
+            float hiV = math.max(p1, p2)
+            float loV = math.min(p1, p2)
+            string rowUp = str.upper(ln)
+            int zType = (str.contains(rowUp, "阻") or str.contains(rowUp, "壓") or str.contains(rowUp, "RES") or str.contains(rowUp, "SELL") or str.contains(rowUp, "SUPPLY")) ? -1 :
+              (str.contains(rowUp, "支") or str.contains(rowUp, "撐") or str.contains(rowUp, "SUP") or str.contains(rowUp, "BUY") or str.contains(rowUp, "DEMAND")) ? 1 : 0
+            array.push(aiNames, nameCell)
+            array.push(aiHiRaw, hiV)
+            array.push(aiLoRaw, loV)
+            array.push(aiTypes, zType)
+
+// ============================================================================
+// LAYER 4A: WALL COLLISION DIAGNOSTICS & AI ZONE RENDERING (ON barstate.islast)
+// ============================================================================
+string wallStatus = "空間暢通"
+string wallDetail = ""
+color  wallCol    = C_TEXT_DIM
+
+if isEnabled and i_showAi and array.size(aiNames) > 0
+    float shift = isHkCfd ? cfdSpreadShift : 0.0
+    float nearDist = i_wallAtr * atr14
+    for i = 0 to array.size(aiNames) - 1
+        float zHi = array.get(aiHiRaw, i) + shift
+        float zLo = array.get(aiLoRaw, i) + shift
+        // ±20% far-price filter
+        if math.abs(((zHi + zLo) * 0.5) - close) / math.max(close, syminfo.mintick) > 0.20
+            continue
+        string zNm = array.get(aiNames, i)
+        if close <= zHi and close >= zLo
+            wallStatus := "身處 AI 區"
+            wallDetail := zNm
+            wallCol    := C_BEAR_NEON
+            break
+        else if math.min(math.abs(close - zHi), math.abs(close - zLo)) <= nearDist
+            wallStatus := "貼近 AI 區"
+            wallDetail := zNm
+            wallCol    := C_GOLD
+
+    if barstate.islast
+        while array.size(aiBoxes) > 0
+            box.delete(array.pop(aiBoxes))
+        while array.size(aiLines) > 0
+            line.delete(array.pop(aiLines))
+        while array.size(aiLabels) > 0
+            label.delete(array.pop(aiLabels))
+
+        int leftX  = math.max(0, bar_index - 60)
+        int rightX = bar_index + 8
+        for i = 0 to array.size(aiNames) - 1
+            float zHi = array.get(aiHiRaw, i) + shift
+            float zLo = array.get(aiLoRaw, i) + shift
+            if math.abs(((zHi + zLo) * 0.5) - close) / math.max(close, syminfo.mintick) > 0.20
+                continue
+            int   zTp = array.get(aiTypes, i)
+            string zNm = array.get(aiNames, i)
+            color zCol = zTp == -1 ? C_BEAR_NEON : zTp == 1 ? C_BULL : C_GOLD
+            if zHi > zLo
+                array.push(aiBoxes, box.new(leftX, zHi, rightX, zLo, border_color=color.new(zCol, 45), bgcolor=color.new(zCol, 86)))
+            else
+                array.push(aiLines, line.new(leftX, zHi, rightX, zHi, color=color.new(zCol, 25), style=line.style_dashed, width=1))
+            array.push(aiLabels, label.new(rightX, (zHi + zLo) * 0.5, zNm, style=label.style_none, textcolor=zCol, size=size.tiny, textalign=text.align_left))
+
+// ============================================================================
+// LAYER 4B: TOP-RIGHT HUD TABLE (RENDERED ON barstate.islast)
+// ============================================================================
+var table hud = table.new(position.top_right, 2, 7, bgcolor=color.new(C_HUD_BG, 10), border_color=C_HUD_BDR, border_width=1, frame_color=C_HUD_BDR, frame_width=1)
+
+if barstate.islast and i_hudMode != "隱藏"
+    table.clear(hud, 0, 0, 1, 6)
+    if not isEnabled
+        table.cell(hud, 0, 0, "HeartEye v4.2", text_color=C_GOLD, text_size=size.small)
+        table.cell(hud, 1, 0, "日線以上自動停用", text_color=C_TEXT_DIM, text_size=size.small)
+    else
+        string dirTxt = mainDir == 1 ? "多頭 ▲" : "空頭 ▼"
+        color  dirCol = mainDir == 1 ? C_BULL : C_BEAR_NEON
+        string htfTxt = (htfDir == 1 ? "多 ▲" : "空 ▼") + " (" + htfDirTf + "m)"
+        color  htfCol = htfDir == 1 ? C_BULL : C_BEAR_NEON
+        int    g1mCnt = array.size(g1mTops)
+
+        if i_hudMode == "極簡單行"
+            string oneLine = dirTxt + " | HTF " + htfTxt + " | 1mGap:" + str.tostring(g1mCnt) + " | " + wallStatus
+            table.cell(hud, 0, 0, "HE v4.2", text_color=C_GOLD, text_size=size.small)
+            table.cell(hud, 1, 0, oneLine, text_color=dirCol, text_size=size.small)
+        else
+            table.cell(hud, 0, 0, "HeartEye Pro v4.2", text_color=C_GOLD, text_size=size.small, text_halign=text.align_left)
+            table.cell(hud, 1, 0, i_level, text_color=C_TEXT_DIM, text_size=size.small, text_halign=text.align_right)
+
+            table.cell(hud, 0, 1, "主結構 / 上位", text_color=C_TEXT_DIM, text_size=size.small, text_halign=text.align_left)
+            table.cell(hud, 1, 1, dirTxt + "  |  " + htfTxt, text_color=dirCol, text_size=size.small, text_halign=text.align_right)
+
+            table.cell(hud, 0, 2, "BOS / 護盾攔截", text_color=C_TEXT_DIM, text_size=size.small, text_halign=text.align_left)
+            table.cell(hud, 1, 2, (na(bosLevel) ? "-" : str.tostring(bosLevel, format.mintick)) + "  |  🛡 " + str.tostring(shieldInterceptCount), text_color=C_BOS, text_size=size.small, text_halign=text.align_right)
+
+            table.cell(hud, 0, 3, "今日 1m 未補裂口", text_color=C_TEXT_DIM, text_size=size.small, text_halign=text.align_left)
+            table.cell(hud, 1, 3, str.tostring(g1mCnt) + " 個", text_color=g1mCnt > 0 ? C_BULL_ALT : C_TEXT_DIM, text_size=size.small, text_halign=text.align_right)
+
+            table.cell(hud, 0, 4, "日內 POC / ORB", text_color=C_TEXT_DIM, text_size=size.small, text_halign=text.align_left)
+            string pocOrb = (na(pocVal) ? "-" : str.tostring(pocVal, format.mintick)) + " / " + (na(orbMid) ? "-" : str.tostring(orbMid, format.mintick))
+            table.cell(hud, 1, 4, pocOrb, text_color=C_GOLD, text_size=size.small, text_halign=text.align_right)
+
+            table.cell(hud, 0, 5, "空間撞牆診斷", text_color=C_TEXT_DIM, text_size=size.small, text_halign=text.align_left)
+            table.cell(hud, 1, 5, wallStatus + (str.length(wallDetail) > 0 ? "：" + wallDetail : ""), text_color=wallCol, text_size=size.small, text_halign=text.align_right)
+
+            if isHkCfd and needHsiSpread
+                table.cell(hud, 0, 6, "HK50-HSI 點差平移", text_color=C_TEXT_DIM, text_size=size.small, text_halign=text.align_left)
+                table.cell(hud, 1, 6, str.tostring(cfdSpreadShift, "#.##"), text_color=C_BULL_ALT, text_size=size.small, text_halign=text.align_right)
+
+// ============================================================================
+// LAYER 4C: UNIFIED ALERT 2.0 (SINGLE alert() CALL MERGING SAME-BAR EVENTS)
+// ============================================================================
+if isEnabled and barstate.isconfirmed
+    array<string> evList = array.new<string>()
+    if i_alFlip and evFlipBull
+        array.push(evList, "主結構翻多 ▲")
+    if i_alFlip and evFlipBear
+        array.push(evList, "主結構翻空 ▼")
+    if i_alHeart and evHeartBull
+        array.push(evList, "多頭順勢心心 ♥")
+    if i_alHeart and evHeartBear
+        array.push(evList, "空頭順勢心心 ♥")
+    if i_al2b and evDual2bBull
+        array.push(evList, "雙箱 2B 掃底收回 ▲")
+    else if i_al2b and (evRed2bBull or evPurp2bBull)
+        array.push(evList, (evRed2bBull ? "紅箱" : "紫箱") + " 2B 掃底收回 ▲")
+    if i_al2b and evDual2bBear
+        array.push(evList, "雙箱 2B 掃頂收回 ▼")
+    else if i_al2b and (evRed2bBear or evPurp2bBear)
+        array.push(evList, (evRed2bBear ? "紅箱" : "紫箱") + " 2B 掃頂收回 ▼")
+    if i_alBos and evBosAdvance
+        array.push(evList, "BOS 生命線推進至 " + str.tostring(bosLevel, format.mintick))
+    if i_alGap1m and evTouch1mGap
+        array.push(evList, "觸及今日 1m 未補裂口")
+
+    if array.size(evList) > 0
+        string joined = array.join(evList, " + ")
+        string wallNote = wallStatus != "空間暢通" ? " | ⚠ " + wallStatus + "(" + wallDetail + ")" : ""
+        string msg = "[HeartEye v4.2] " + syminfo.ticker + " (" + timeframe.period + ") @ " + str.tostring(close, format.mintick) + " — " + joined + wallNote
+        alert(msg, alert.freq_once_per_bar_close)
