@@ -26,7 +26,7 @@ ALLOWED_FUTU_MODULES = {
 }
 
 
-def load_futu_py_module(mock_ohlcv=None):
+def load_futu_py_module(mock_ohlcv=None, chart_period="K_3M", security_fail=False):
     """Execute futu/hearteye_v42_py.py inside a strict mock Futu Desktop Python runtime."""
     import types
 
@@ -49,8 +49,11 @@ def load_futu_py_module(mock_ohlcv=None):
         elif isinstance(node, ast.ImportFrom):
             root_mod = (node.module or "").split(".")[0]
             assert root_mod in ALLOWED_FUTU_MODULES, f"Forbidden from-import: {node.module}"
-        if isinstance(node, ast.For):
-            raise AssertionError(f"Futu Python forbids dict/for iteration (use while loops)! Line {node.lineno}")
+        if isinstance(node, (ast.For, ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp)):
+            raise AssertionError(f"Futu Python forbids for/comprehensions (use while loops)! Line {node.lineno}")
+        if isinstance(node, ast.Compare):
+            for op in node.ops:
+                assert not isinstance(op, (ast.In, ast.NotIn)), f"Avoid 'in' operator for Futu safety (line {node.lineno})"
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id == "range":
                 raise AssertionError("Futu Python sandbox forbids range()! Use while loops.")
@@ -87,6 +90,29 @@ def load_futu_py_module(mock_ohlcv=None):
         circle = "circle"
         arrowup = "arrowup"
         arrowdown = "arrowdown"
+
+    class MockBarType:
+        K_1S = "K_1S"
+        K_5S = "K_5S"
+        K_10S = "K_10S"
+        K_15S = "K_15S"
+        K_30S = "K_30S"
+        K_45S = "K_45S"
+        K_1M = "K_1M"
+        K_3M = "K_3M"
+        K_5M = "K_5M"
+        K_10M = "K_10M"
+        K_15M = "K_15M"
+        K_30M = "K_30M"
+        K_60M = "K_60M"
+        K_120M = "K_120M"
+        K_180M = "K_180M"
+        K_240M = "K_240M"
+        K_DAY = "K_DAY"
+        K_WEEK = "K_WEEK"
+        K_MON = "K_MON"
+        K_QUARTER = "K_QUARTER"
+        K_YEAR = "K_YEAR"
 
     class MockSeq:
         def __init__(self, vals):
@@ -139,22 +165,52 @@ def load_futu_py_module(mock_ohlcv=None):
         plots.append(("plot_text", name, y, kw))
 
     if mock_ohlcv is None:
-        n_m = 30
-        o, h, l, c, v = [22950.0] * n_m, [22960.0] * n_m, [22940.0] * n_m, [22950.0] * n_m, [500.0] * n_m
+        n_m = 45
+        o = [22950.0 + (i % 5) for i in range(n_m)]
+        h = [22962.0 + (i % 5) for i in range(n_m)]
+        l = [22938.0 + (i % 5) for i in range(n_m)]
+        c = [22950.0 + (i % 5) for i in range(n_m)]
+        c[-1] = 22950.0
+        v = [500.0] * n_m
         d_vals = [29] * n_m
-        hr_vals = [9] * n_m
-        mn_vals = [15 + i for i in range(n_m)]
+        hr_vals = [9 + ((15 + i * 3) // 60) for i in range(n_m)]
+        mn_vals = [(15 + i * 3) % 60 for i in range(n_m)]
     else:
         o, h, l, c, v = mock_ohlcv
         n_m = len(c)
         d_vals = [29] * n_m
-        hr_vals = [9] * n_m
-        mn_vals = [15 + (i % 45) for i in range(n_m)]
+        hr_vals = [9 + ((15 + i * 3) // 60) for i in range(n_m)]
+        mn_vals = [(15 + i * 3) % 60 for i in range(n_m)]
+
+    class MockSecurity:
+        def __init__(self, symbol=None, bar_type=None):
+            if security_fail:
+                raise RuntimeError("Simulated Security unavailable")
+            self.symbol = symbol
+            self.bar_type = bar_type
+
+        def open(self, ref=0):
+            return MockSeq([o[max(0, (i // 2) * 2 - ref)] for i in range(n_m)])
+
+        def high(self, ref=0):
+            return MockSeq([h[max(0, (i // 2) * 2 - ref)] + 2.0 for i in range(n_m)])
+
+        def low(self, ref=0):
+            return MockSeq([l[max(0, (i // 2) * 2 - ref)] - 2.0 for i in range(n_m)])
+
+        def close(self, ref=0):
+            return MockSeq([c[max(0, (i // 2) * 2 - ref)] for i in range(n_m)])
+
+    fbasic_mod = types.ModuleType("fbasic")
+    fbasic_mod.Security = MockSecurity
+    old_fbasic = sys.modules.get("fbasic")
+    sys.modules["fbasic"] = fbasic_mod
 
     fdt_mod = types.ModuleType("fdatetime")
     fdt_mod.day = lambda seq=None: MockSeq(d_vals)
     fdt_mod.hour = lambda seq=None: MockSeq(hr_vals)
     fdt_mod.minute = lambda seq=None: MockSeq(mn_vals)
+    fdt_mod.period = lambda: chart_period
     old_fdt = sys.modules.get("fdatetime")
     sys.modules["fdatetime"] = fdt_mod
 
@@ -175,6 +231,7 @@ def load_futu_py_module(mock_ohlcv=None):
         "Color": MockColor,
         "Line": MockLine,
         "Shape": MockShape,
+        "BarType": MockBarType,
         "open": lambda: MockSeq(o),
         "high": lambda: MockSeq(h),
         "low": lambda: MockSeq(l),
@@ -185,6 +242,10 @@ def load_futu_py_module(mock_ohlcv=None):
     try:
         exec(compile(tree, py_path, "exec"), env)
     finally:
+        if old_fbasic is None:
+            sys.modules.pop("fbasic", None)
+        else:
+            sys.modules["fbasic"] = old_fbasic
         if old_fdt is None:
             sys.modules.pop("fdatetime", None)
         else:
@@ -293,9 +354,13 @@ def test_futu_mylanguage_lint() -> None:
 
 
 def test_python_engine_core_behaviors() -> None:
-    env, plots = load_futu_py_module()
+    env, plots = load_futu_py_module(chart_period="K_3M", security_fail=False)
+    env_fb, plots_fb = load_futu_py_module(chart_period="K_1M", security_fail=True)
+    _, plots_day = load_futu_py_module(chart_period="K_DAY", security_fail=False)
     compute = env["compute_hearteye_v42"]
-    assert len(plots) == 24, f"Expected 24 plot/fill/icon/text calls, got {len(plots)}"
+    assert 35 <= len(plots) <= 50, f"Expected <=50 plots (got {len(plots)})"
+    assert 35 <= len(plots_fb) <= 50, f"Fallback 1m plot count unexpected: {len(plots_fb)}"
+    assert all(nm != "ORBHigh" for _, nm, _, _ in plots_day), "ORB must auto-hide on Daily chart!"
 
     # A. L1-L4 & 3 line styles + reversal + shield + heart
     O, H, L, C, V = [], [], [], [], []
@@ -318,9 +383,10 @@ def test_python_engine_core_behaviors() -> None:
             fs = sum(0 if math.isnan(x) else 1 for x in r["flip_bear_pts"])
             assert fb >= 1 and fs >= 1, f"L{lvl}/S{style} failed reversal test"
 
-    # B. Volumeless fallback
-    r_novol = compute(O, H, L, C, volumes=None)
+    # B. Volumeless fallback + FastGold <=5m gate
+    r_novol = compute(O, H, L, C, volumes=None, cfg={"IS_FAST_TF": 0})
     assert not math.isnan(r_novol["poc"][-1]) and r_novol["val"][-1] <= r_novol["poc"][-1] <= r_novol["vah"][-1]
+    assert all(math.isnan(x) for x in r_novol["fast_gold"]), "FastGold should be disabled when IS_FAST_TF=0"
 
     # C. BOS Mode 1 static vs Mode 2 step lifeline guardrail
     O2, H2, L2, C2, V2 = [], [], [], [], []
@@ -337,46 +403,57 @@ def test_python_engine_core_behaviors() -> None:
     r_bos2 = compute(O2, H2, L2, C2, V2, cfg={"BOS_MODE": 2, "LEVEL": 1})
     assert r_bos2["bos_line"][-1] > r_bos1["bos_line"][-1]
 
-    # D. Strict 1-Tick 2B vs Fixed Edge 2B + 2-bar breakout invalidation
+    # D. Strict 1-Tick 2B vs Fixed Edge 2B + S Sweep Origin + 2-bar breakout invalidation
     O3, H3, L3, C3, V3 = [], [], [], [], []
     for i in range(25):
         o = 23000.0 + (2.0 if i % 2 == 0 else -2.0)
         c = 23000.0 + (-2.0 if i % 2 == 0 else 2.0)
         O3.append(o); C3.append(c); H3.append(23010.0); L3.append(22990.0); V3.append(1000.0)
+    # Bar 25: sweeps above box top (23015) and closes inside (same-bar 2B -> no duplicate S)
     O3.append(23005.0); H3.append(23015.0); L3.append(23000.0); C3.append(23002.0); V3.append(1000.0)
     O3.append(23002.0); H3.append(23006.0); L3.append(22998.0); C3.append(23001.0); V3.append(1000.0)
+    # Bar 27: equal high 23015 (fails strict 1-tick, passes fixed)
     O3.append(23004.0); H3.append(23015.0); L3.append(23000.0); C3.append(23001.0); V3.append(1000.0)
-    O3.append(23004.0); H3.append(23016.0); L3.append(23000.0); C3.append(23001.0); V3.append(1000.0)
+    # Bar 28: sweeps to 23016 and closes OUTSIDE at 23013 -> should print S marker!
+    O3.append(23004.0); H3.append(23016.0); L3.append(23000.0); C3.append(23013.0); V3.append(1000.0)
+    # Bar 29: snaps back inside at 23002 -> should confirm 2B!
+    O3.append(23012.0); H3.append(23014.0); L3.append(23001.0); C3.append(23002.0); V3.append(1000.0)
+    # Bar 30 & 31: 2 consecutive closes outside -> box invalidated
     O3.append(23005.0); H3.append(23020.0); L3.append(23005.0); C3.append(23018.0); V3.append(1000.0)
     O3.append(23018.0); H3.append(23025.0); L3.append(23015.0); C3.append(23022.0); V3.append(1000.0)
 
     r_strict = compute(O3, H3, L3, C3, V3, cfg={"STRICT_2B": 1, "MIN_TICK": 1.0})
     r_fixed = compute(O3, H3, L3, C3, V3, cfg={"STRICT_2B": 0, "MIN_TICK": 1.0})
-    assert not math.isnan(r_strict["sig_2b_bear_pts"][25])
+    assert not math.isnan(r_strict["sig_2b_bear_pts"][25]) and math.isnan(r_strict["swp_bear_pts"][25])
     assert math.isnan(r_strict["sig_2b_bear_pts"][27])
     assert not math.isnan(r_fixed["sig_2b_bear_pts"][27])
-    assert not math.isnan(r_strict["sig_2b_bear_pts"][28])
-    assert math.isnan(r_strict["red_box_top"][30])
+    assert not math.isnan(r_strict["swp_bear_pts"][28]), "Expected S sweep marker on bar 28"
+    assert not math.isnan(r_strict["sig_2b_bear_pts"][29]), "Expected 2B confirmation on bar 29"
+    assert math.isnan(r_strict["red_box_top"][31]), "Expected Red Box invalidated on bar 31"
 
-    # E. 2-Candle Vacuum Gap (trim + partial fill + full fill)
+    # E. 2-Candle Vacuum Gap (trim + partial fill + full fill + visual band series)
     O4, H4, L4, C4, V4 = [], [], [], [], []
     for _ in range(25):
         O4.append(100.0); H4.append(102.0); L4.append(98.0); C4.append(100.0); V4.append(100.0)
     O4.append(110.0); H4.append(114.0); L4.append(110.0); C4.append(113.0); V4.append(100.0)
     r_g1 = compute(O4, H4, L4, C4, V4, cfg={"MIN_TICK": 0.5})
-    assert len(r_g1["active_gaps"]) == 1 and r_g1["active_gaps"][0][1] == 102.0 and r_g1["active_gaps"][0][2] == 110.0
+    assert len(r_g1["active_gaps"]) == 1 and r_g1["gap_up_bot"][-1] == 102.0 and r_g1["gap_up_top"][-1] == 110.0
     O4.append(112.0); H4.append(112.0); L4.append(106.0); C4.append(109.0); V4.append(100.0)
     r_g2 = compute(O4, H4, L4, C4, V4, cfg={"MIN_TICK": 0.5})
-    assert len(r_g2["active_gaps"]) == 1 and r_g2["active_gaps"][0][2] == 106.0
+    assert len(r_g2["active_gaps"]) == 1 and r_g2["gap_up_top"][-1] == 106.0
     O4.append(108.0); H4.append(109.0); L4.append(101.0); C4.append(105.0); V4.append(100.0)
     r_g3 = compute(O4, H4, L4, C4, V4, cfg={"MIN_TICK": 0.5})
-    assert len(r_g3["active_gaps"]) == 0
+    assert len(r_g3["active_gaps"]) == 0 and math.isnan(r_g3["gap_up_top"][-1])
 
-    # F. Wall collision
+    # F. AI Key Zones visual + Y-axis guard + Wall collision
     r_wall = compute([22950.0] * 30, [22960.0] * 30, [22940.0] * 30, [22950.0] * 30, [500.0] * 30)
     assert r_wall["wall_status"] == "IN_ZONE" and r_wall["wall_detail"] == "AI Pivot"
+    assert r_wall["wall_warn_txt"] == "⚠區內:AI Pivot" and not math.isnan(r_wall["ai_piv"][-1])
+    # NQ at 28005 with default HSI AI_KEY_ZONES -> must NOT squash NQ Y-axis!
+    r_nq = compute([28005.0] * 30, [28020.0] * 30, [27990.0] * 30, [28005.0] * 30, [500.0] * 30)
+    assert math.isnan(r_nq["ai_res_top"][-1]) and math.isnan(r_nq["ai_piv"][-1]), "HSI AI zones must not plot on NQ!"
 
-    # G. Intraday ORB (HK Futures 09:15-09:29 locks after 09:30 and resets on next day)
+    # G. Intraday ORB (PH / PM / PL lock + day reset + <=15m gate)
     orb_o = [23000.0] * 10
     orb_h = [23020.0, 23050.0, 23040.0, 23100.0, 23120.0, 23010.0, 23030.0, 23090.0, 23080.0, 23070.0]
     orb_l = [22990.0, 22980.0, 22995.0, 23010.0, 23020.0, 22970.0, 22960.0, 23000.0, 23010.0, 23005.0]
@@ -384,11 +461,35 @@ def test_python_engine_core_behaviors() -> None:
     orb_d = [1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
     orb_hr = [9] * 10
     orb_mn = [15, 20, 25, 30, 35, 15, 20, 30, 35, 40]
-    r_orb = compute(orb_o, orb_h, orb_l, orb_c, [500.0] * 10, cfg={"ORB_MODE": 1}, days=orb_d, hours=orb_hr, minutes=orb_mn)
-    assert r_orb["orb_high"][3] == 23050.0 and r_orb["orb_low"][3] == 22980.0, "ORB failed to lock after 09:30"
-    assert r_orb["orb_high"][7] == 23030.0 and r_orb["orb_low"][7] == 22960.0, "ORB failed to reset on next day"
+    r_orb = compute(orb_o, orb_h, orb_l, orb_c, [500.0] * 10, cfg={"ORB_MODE": 1, "IS_ORB_TF": 1}, days=orb_d, hours=orb_hr, minutes=orb_mn)
+    assert r_orb["orb_high"][3] == 23050.0 and r_orb["orb_low"][3] == 22980.0 and r_orb["orb_mid"][3] == 23015.0
+    assert r_orb["orb_high"][7] == 23030.0 and r_orb["orb_low"][7] == 22960.0 and r_orb["orb_mid"][7] == 22995.0
+    r_orb_off = compute(orb_o, orb_h, orb_l, orb_c, [500.0] * 10, cfg={"ORB_MODE": 1, "IS_ORB_TF": 0}, days=orb_d, hours=orb_hr, minutes=orb_mn)
+    assert all(math.isnan(x) for x in r_orb_off["orb_high"]), "ORB must hide when IS_ORB_TF=0"
 
-    print("[PASS] 3. Futu Python official API lint (fdatetime only, Sequence types, 25 plots) + behavioral tests")
+    # H. Full-Day O(1) Incremental 30-Bin VA parity (>150 intraday bars in 1 day, NO 120-bar truncation)
+    n_va = 180
+    va_o = [23000.0 + (i % 20) * 2.0 for i in range(n_va)]
+    va_h = [23005.0 + (i % 20) * 2.0 for i in range(n_va)]
+    va_l = [22995.0 + (i % 20) * 2.0 for i in range(n_va)]
+    va_c = [23002.0 + (i % 20) * 2.0 for i in range(n_va)]
+    va_v = [10000.0 if i < 10 else 100.0 for i in range(n_va)]  # huge early-session volume at bar 0..9!
+    va_d = [1] * n_va
+    va_hr = [9 + ((15 + i) // 60) for i in range(n_va)]
+    va_mn = [(15 + i) % 60 for i in range(n_va)]
+    r_va = compute(va_o, va_h, va_l, va_c, va_v, cfg={"VA_WINDOW": 120}, days=va_d, hours=va_hr, minutes=va_mn)
+    # Brute-force full-day VA on bar 179 (must still include early-session bar 0..9 volume!)
+    s_hi, s_lo = max(va_h), min(va_l)
+    step = (s_hi - s_lo) / 30.0
+    bf_bins = [0.0] * 30
+    for j in range(n_va):
+        tp = (va_h[j] + va_l[j] + va_c[j]) / 3.0
+        idx = max(0, min(29, int((tp - s_lo) / step)))
+        bf_bins[idx] += va_v[j]
+    bf_poc = s_lo + (bf_bins.index(max(bf_bins)) + 0.5) * step
+    assert abs(r_va["poc"][-1] - bf_poc) < 1e-6, f"Full-day VA mismatch: {r_va['poc'][-1]} != {bf_poc}"
+
+    print(f"[PASS] 3. Futu Python official API lint (fbasic/fdatetime/ftool, {len(plots)} plots <=50) + all 6 upgrade tests")
 
 
 def test_ai_markdown_parser_and_spread_shift() -> None:
