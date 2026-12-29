@@ -8,7 +8,8 @@ indicator(
   overlay=true,
   max_lines_count=100,
   max_labels_count=100,
-  max_bars_back=500
+  max_bars_back=500,
+  dynamic_requests=true
 )
 
 // ============================================================================
@@ -35,33 +36,28 @@ bool   i_showLine = input.bool(true, "主圖標示今日開市價與 30m 鎖定�
 // ============================================================================
 // 2. TIMEFRAME & SYMBOL GATE
 // ============================================================================
-int tfSec = timeframe.in_seconds(timeframe.period)
-int tfMin = int(math.round(tfSec / 60.0))
+int  tfSec     = timeframe.in_seconds(timeframe.period)
+int  tfMin     = int(math.round(tfSec / 60.0))
 bool isTfValid = not timeframe.isdwm and (tfMin == 1 or tfMin == 3 or tfMin == 5 or tfMin == 15)
 
-string tUp = str.upper(syminfo.ticker)
-bool isCoreHsi = str.contains(tUp, "HSI")
-bool isCoreUs  = str.contains(tUp, "NQ") or str.contains(tUp, "ES")
-bool isCoreGc  = str.contains(tUp, "GC")
+string tUp      = str.upper(syminfo.ticker)
+bool isCoreHsi  = str.contains(tUp, "HSI")
+bool isCoreUs   = str.contains(tUp, "NQ") or str.contains(tUp, "ES")
+bool isCoreGc   = str.contains(tUp, "GC")
 
-bool isExtHsi  = isCoreHsi or str.contains(tUp, "MHI") or str.contains(tUp, "HK50") or str.contains(tUp, "HK33") or str.contains(tUp, "HS50") or str.contains(tUp, "HKG50") or str.contains(tUp, "HSTECH")
-bool isExtGc   = isCoreGc or str.contains(tUp, "XAU") or str.contains(tUp, "GOLD") or str.contains(tUp, "MGC")
-bool isExtUs   = isCoreUs or str.contains(tUp, "MNQ") or str.contains(tUp, "MES") or str.contains(tUp, "QQQ") or str.contains(tUp, "SPY") or str.contains(tUp, "US100") or str.contains(tUp, "US500") or str.contains(tUp, "NAS100") or str.contains(tUp, "SPX")
+bool isExtHsi   = isCoreHsi or str.contains(tUp, "MHI") or str.contains(tUp, "HK50") or str.contains(tUp, "HK33") or str.contains(tUp, "HS50") or str.contains(tUp, "HKG50") or str.contains(tUp, "HSTECH")
+bool isExtGc    = isCoreGc or str.contains(tUp, "XAU") or str.contains(tUp, "GOLD") or str.contains(tUp, "MGC")
 
 bool isSymbolAllowed = i_unlock or isCoreHsi or isCoreUs or isCoreGc
 
-// Resolve active schedule: [tz, openHM, lockHM, closeHM, hasLunch]
-[tzStr, openHM, lockHM, closeHM, hasLunch] = switch i_profile
-    "港期 HSI (HKT 09:15-09:45-16:30)" => ["Asia/Hong_Kong", 915, 945, 1630, true]
-    "美指 NQ/ES (NY 09:30-10:00-16:00)" => ["America/New_York", 930, 1000, 1600, false]
-    "黃金 GC (NY 08:30-09:00-13:30)"   => ["America/New_York", 830, 900, 1330, false]
-    =>
-        if isExtHsi
-            ["Asia/Hong_Kong", 915, 945, 1630, true]
-        else if isExtGc
-            ["America/New_York", 830, 900, 1330, false]
-        else
-            ["America/New_York", 930, 1000, 1600, false]
+// Flat 1-level switch for clean Pine v6 tuple inference
+// [tz, openHM, lockEndHM (last 1m bar of 30m window), lockHM, closeEndHM (last 1m bar of RTH), closeHM, hasLunch]
+string resolvedProf = i_profile != "自動識別" ? i_profile : (isExtHsi ? "港期 HSI (HKT 09:15-09:45-16:30)" : isExtGc ? "黃金 GC (NY 08:30-09:00-13:30)" : "美指 NQ/ES (NY 09:30-10:00-16:00)")
+
+[tzStr, openHM, lockEndHM, lockHM, closeEndHM, closeHM, hasLunch] = switch resolvedProf
+    "港期 HSI (HKT 09:15-09:45-16:30)" => ["Asia/Hong_Kong",  915,  944,  945, 1629, 1630, true]
+    "黃金 GC (NY 08:30-09:00-13:30)"   => ["America/New_York", 830,  859,  900, 1329, 1330, false]
+    =>                                    ["America/New_York", 930,  959, 1000, 1559, 1600, false]
 
 bool isEnabled = isTfValid and isSymbolAllowed
 
@@ -77,12 +73,13 @@ array<int>   a1T = array.new<int>()
 
 if isEnabled and tfMin > 1
     [oArr, hArr, lArr, cArr, vArr, tArr] = request.security_lower_tf(syminfo.tickerid, "1", [open, high, low, close, volume, time])
-    a1O := oArr
-    a1H := hArr
-    a1L := lArr
-    a1C := cArr
-    a1V := vArr
-    a1T := tArr
+    if not na(tArr)
+        a1O := oArr
+        a1H := hArr
+        a1L := lArr
+        a1C := cArr
+        a1V := vArr
+        a1T := tArr
 
 // ============================================================================
 // 4. STATE MACHINE FOR DAILY 30M LOCK & SETTLEMENT (DRIVEN BY 1M BARS)
@@ -109,7 +106,7 @@ var float todayScore  = na
 var float todayLockPx = na
 var float todayVwap   = na
 
-// Rolling history of 30m ranges for timeframe-invariant effective volatility score
+// Rolling history of 30m ranges for timeframe-invariant effective range momentum score
 var array<float> hist30Ranges = array.new<float>()
 
 // Recent 7 settled days storage
@@ -117,44 +114,42 @@ var array<string> recDates  = array.new<string>()
 var array<int>    recDirs   = array.new<int>()
 var array<float>  recScores = array.new<float>()
 var array<float>  recOpens  = array.new<float>()
-var array<float>  recLocks  = array.new<float>()
 var array<float>  recCloses = array.new<float>()
 var array<int>    recHits   = array.new<int>() // 1=Hit, -1=Miss, 0=Flat/NA
 
-var line lnOpen = na
-var line lnLock = na
+var line  lnOpen = na
+var line  lnLock = na
+var label lbOpen = na
+var label lbLock = na
 
-f_fmtDate(int y, int m, int d) =>
+f_fmtDate(int m, int d) =>
     str.tostring(m, "00") + "-" + str.tostring(d, "00")
 
-f_finalizeDay(int dKey, float oPx, float lPx, float cPx, int dirVal, float scVal) =>
+f_finalizeDay(int dKey, float oPx, float cPx, int dirVal, float scVal) =>
     if not na(oPx) and not na(cPx)
-        int y = int(math.floor(dKey / 10000))
         int m = int(math.floor((dKey % 10000) / 100))
         int d = dKey % 100
         // Settlement rule: flat close (cPx == oPx) counts as bearish (-1)
         int actualDir = cPx > oPx ? 1 : -1
-        int hitState = dirVal == 0 ? 0 : (dirVal == actualDir ? 1 : -1)
-        array.push(recDates, f_fmtDate(y, m, d))
-        array.push(recDirs, dirVal)
+        int hitState  = dirVal == 0 ? 0 : (dirVal == actualDir ? 1 : -1)
+        array.push(recDates,  f_fmtDate(m, d))
+        array.push(recDirs,   dirVal)
         array.push(recScores, scVal)
-        array.push(recOpens, oPx)
-        array.push(recLocks, lPx)
+        array.push(recOpens,  oPx)
         array.push(recCloses, cPx)
-        array.push(recHits, hitState)
+        array.push(recHits,   hitState)
         while array.size(recDates) > 7
             array.shift(recDates)
             array.shift(recDirs)
             array.shift(recScores)
             array.shift(recOpens)
-            array.shift(recLocks)
             array.shift(recCloses)
             array.shift(recHits)
 
 f_lock30m() =>
-    float rng = math.max(nz(d30High) - nz(d30Low), syminfo.mintick)
-    float net = nz(d30Close) - nz(dOpenPrice)
-    int   dirOut = 0
+    float rng     = math.max(nz(d30High) - nz(d30Low), syminfo.mintick)
+    float net     = nz(d30Close) - nz(dOpenPrice)
+    int   dirOut  = 0
     float scoreOut = na
     float vwapVal = d30VwapDen > 0 ? d30VwapNum / d30VwapDen : nz(d30Close)
 
@@ -164,15 +159,15 @@ f_lock30m() =>
         // 1. Net Displacement Ratio (40 pts)
         float sDisp = math.min(1.0, math.abs(net) / rng) * 40.0
         // 2. Close Location Value CLV (30 pts)
-        float clv = dirOut == 1 ? (d30Close - d30Low) / rng : (d30High - d30Close) / rng
-        float sClv = math.min(1.0, math.max(0.0, clv)) * 30.0
+        float clv   = dirOut == 1 ? (d30Close - d30Low) / rng : (d30High - d30Close) / rng
+        float sClv  = math.min(1.0, math.max(0.0, clv)) * 30.0
         // 3. 1m VWAP alignment (10 pts) + directional 1m bar share (10 pts)
-        bool vwapAligned = dirOut == 1 ? d30Close >= vwapVal : d30Close <= vwapVal
-        float dirShare = float(dirOut == 1 ? d30BullBars : d30BearBars) / float(d30Bars)
-        float sVwapDir = (vwapAligned ? 10.0 : 0.0) + math.min(1.0, dirShare) * 10.0
+        bool  vwapAligned = dirOut == 1 ? d30Close >= vwapVal : d30Close <= vwapVal
+        float dirShare    = float(dirOut == 1 ? d30BullBars : d30BearBars) / float(d30Bars)
+        float sVwapDir    = (vwapAligned ? 10.0 : 0.0) + math.min(1.0, dirShare) * 10.0
         // 4. Effective Range Momentum vs recent 30m baseline (10 pts)
         float baseRng = array.size(hist30Ranges) >= 3 ? array.avg(hist30Ranges) : rng
-        float sVol = math.min(1.0, rng / math.max(baseRng, syminfo.mintick)) * 10.0
+        float sVol    = math.min(1.0, rng / math.max(baseRng, syminfo.mintick)) * 10.0
 
         scoreOut := math.round(math.min(100.0, math.max(0.0, sDisp + sClv + sVwapDir + sVol)))
         array.push(hist30Ranges, rng)
@@ -183,113 +178,130 @@ f_lock30m() =>
 
 if isEnabled and barstate.isconfirmed
     int nSub = tfMin == 1 ? 1 : array.size(a1T)
-    for i = 0 to nSub - 1
-        float o1 = tfMin == 1 ? open   : array.get(a1O, i)
-        float h1 = tfMin == 1 ? high   : array.get(a1H, i)
-        float l1 = tfMin == 1 ? low    : array.get(a1L, i)
-        float c1 = tfMin == 1 ? close  : array.get(a1C, i)
-        float v1 = tfMin == 1 ? volume : array.get(a1V, i)
-        int   t1 = tfMin == 1 ? time   : array.get(a1T, i)
+    if nSub > 0
+        for i = 0 to nSub - 1
+            float o1 = tfMin == 1 ? open   : array.get(a1O, i)
+            float h1 = tfMin == 1 ? high   : array.get(a1H, i)
+            float l1 = tfMin == 1 ? low    : array.get(a1L, i)
+            float c1 = tfMin == 1 ? close  : array.get(a1C, i)
+            float v1 = tfMin == 1 ? volume : array.get(a1V, i)
+            int   t1 = tfMin == 1 ? time   : array.get(a1T, i)
 
-        int y1  = year(t1, tzStr)
-        int m1  = month(t1, tzStr)
-        int d1  = dayofmonth(t1, tzStr)
-        int hm1 = hour(t1, tzStr) * 100 + minute(t1, tzStr)
-        int dk  = y1 * 10000 + m1 * 100 + d1
+            int y1  = year(t1, tzStr)
+            int m1  = month(t1, tzStr)
+            int d1  = dayofmonth(t1, tzStr)
+            int hm1 = hour(t1, tzStr) * 100 + minute(t1, tzStr)
+            int dk  = y1 * 10000 + m1 * 100 + d1
 
-        // Skip HSI lunch break (12:00-12:59)
-        bool inLunch = hasLunch and hm1 >= 1200 and hm1 < 1300
-        if inLunch
-            continue
+            // Skip HSI lunch break (12:00-12:59 HKT)
+            bool inLunch = hasLunch and hm1 >= 1200 and hm1 < 1300
+            if inLunch
+                continue
 
-        // Detect new trading day rollover -> settle previous day if still open
-        if na(curDayKey) or dk != curDayKey
-            if dayStarted and not daySettled and not na(dLastRthC)
-                if not dayLocked and d30Bars > 0
-                    [td, ts, tv] = f_lock30m()
-                    todayDir    := td
-                    todayScore  := ts
-                    todayVwap   := tv
-                    todayLockPx := d30Close
-                    dayLocked   := true
-                f_finalizeDay(curDayKey, dOpenPrice, todayLockPx, dLastRthC, todayDir, todayScore)
+            // Rollover to new calendar day -> settle previous day if still open (e.g. RTH-only feed)
+            if na(curDayKey) or dk != curDayKey
+                if dayStarted and not daySettled and not na(dLastRthC)
+                    if not dayLocked and d30Bars > 0
+                        [td, ts, tv] = f_lock30m()
+                        todayDir    := td
+                        todayScore  := ts
+                        todayVwap   := tv
+                        todayLockPx := d30Close
+                        dayLocked   := true
+                    f_finalizeDay(curDayKey, dOpenPrice, dLastRthC, todayDir, todayScore)
+                    daySettled := true
+                curDayKey   := dk
+                dayStarted  := false
+                dayLocked   := false
+                daySettled  := false
+                dOpenPrice  := na
+                d30High     := na
+                d30Low      := na
+                d30Close    := na
+                d30VwapNum  := 0.0
+                d30VwapDen  := 0.0
+                d30Bars     := 0
+                d30BullBars := 0
+                d30BearBars := 0
+                dLastRthC   := na
+                todayDir    := 0
+                todayScore  := na
+                todayLockPx := na
+                todayVwap   := na
+
+            // Opening 30m accumulation window: [openHM, lockHM)
+            if hm1 >= openHM and hm1 < lockHM
+                if not dayStarted
+                    dayStarted := true
+                    dOpenPrice := o1
+                    d30High    := h1
+                    d30Low     := l1
+                    if i_showLine
+                        line.delete(lnOpen)
+                        line.delete(lnLock)
+                        label.delete(lbOpen)
+                        label.delete(lbLock)
+                        lnOpen := line.new(bar_index, dOpenPrice, bar_index + 1, dOpenPrice, color=color.new(C_GOLD, 25), style=line.style_dashed, width=1)
+                        lbOpen := label.new(bar_index + 2, dOpenPrice, "開市", style=label.style_none, textcolor=C_GOLD, size=size.tiny)
+                else
+                    d30High := math.max(d30High, h1)
+                    d30Low  := math.min(d30Low, l1)
+                d30Close := c1
+                float w1 = (not na(v1) and v1 > 0) ? v1 : 1.0
+                d30VwapNum += ((h1 + l1 + c1) / 3.0) * w1
+                d30VwapDen += w1
+                d30Bars    += 1
+                if c1 > o1
+                    d30BullBars += 1
+                else if c1 < o1
+                    d30BearBars += 1
+                dLastRthC := c1
+
+            // Lock immediately at the exact end of the 30th minute (lockEndHM) or fallback >= lockHM
+            // Ensures 1m / 3m / 5m / 15m all lock at the exact same minute!
+            if dayStarted and not dayLocked and (hm1 == lockEndHM or hm1 >= lockHM)
+                [td, ts, tv] = f_lock30m()
+                todayDir    := td
+                todayScore  := ts
+                todayVwap   := tv
+                todayLockPx := d30Close
+                dayLocked   := true
+                if i_showLine and not na(todayLockPx)
+                    color lCol = todayDir == 1 ? C_BULL : todayDir == -1 ? C_BEAR : C_DIM
+                    lnLock := line.new(bar_index, todayLockPx, bar_index + 1, todayLockPx, color=lCol, width=1)
+                    lbLock := label.new(bar_index + 2, todayLockPx, "30m鎖", style=label.style_none, textcolor=lCol, size=size.tiny)
+
+            // Track RTH close up to settlement time
+            if dayStarted and not daySettled and hm1 >= openHM and hm1 < closeHM
+                dLastRthC := c1
+
+            // Settle immediately at the exact final RTH minute (closeEndHM) or fallback >= closeHM
+            if dayStarted and not daySettled and (hm1 == closeEndHM or hm1 >= closeHM)
+                float settlePx = na(dLastRthC) ? c1 : dLastRthC
+                f_finalizeDay(curDayKey, dOpenPrice, settlePx, todayDir, todayScore)
                 daySettled := true
-            curDayKey   := dk
-            dayStarted  := false
-            dayLocked   := false
-            daySettled  := false
-            dOpenPrice  := na
-            d30High     := na
-            d30Low      := na
-            d30Close    := na
-            d30VwapNum  := 0.0
-            d30VwapDen  := 0.0
-            d30Bars     := 0
-            d30BullBars := 0
-            d30BearBars := 0
-            dLastRthC   := na
-            todayDir    := 0
-            todayScore  := na
-            todayLockPx := na
-            todayVwap   := na
-
-        // Opening 30m accumulation window: [openHM, lockHM)
-        if hm1 >= openHM and hm1 < lockHM
-            if not dayStarted
-                dayStarted := true
-                dOpenPrice := o1
-                d30High    := h1
-                d30Low     := l1
-                if i_showLine
-                    line.delete(lnOpen)
-                    line.delete(lnLock)
-                    lnOpen := line.new(bar_index, dOpenPrice, bar_index + 1, dOpenPrice, color=color.new(C_GOLD, 25), style=line.style_dashed, width=1)
-            else
-                d30High := math.max(d30High, h1)
-                d30Low  := math.min(d30Low, l1)
-            d30Close := c1
-            float w1 = (not na(v1) and v1 > 0) ? v1 : 1.0
-            d30VwapNum += ((h1 + l1 + c1) / 3.0) * w1
-            d30VwapDen += w1
-            d30Bars += 1
-            if c1 > o1
-                d30BullBars += 1
-            else if c1 < o1
-                d30BearBars += 1
-            dLastRthC := c1
-
-        // Lock once hm1 reaches lockHM
-        if dayStarted and not dayLocked and hm1 >= lockHM
-            [td, ts, tv] = f_lock30m()
-            todayDir    := td
-            todayScore  := ts
-            todayVwap   := tv
-            todayLockPx := d30Close
-            dayLocked   := true
-            if i_showLine and not na(todayLockPx)
-                color lCol = todayDir == 1 ? C_BULL : todayDir == -1 ? C_BEAR : C_DIM
-                lnLock := line.new(bar_index, todayLockPx, bar_index + 1, todayLockPx, color=lCol, width=1)
-
-        // Track RTH close up to settlement time
-        if dayStarted and not daySettled and hm1 >= openHM and hm1 < closeHM
-            dLastRthC := c1
-
-        // Settle at closeHM
-        if dayStarted and not daySettled and hm1 >= closeHM
-            float settlePx = na(dLastRthC) ? c1 : dLastRthC
-            f_finalizeDay(curDayKey, dOpenPrice, todayLockPx, settlePx, todayDir, todayScore)
-            daySettled := true
 
     if i_showLine and not na(lnOpen)
         line.set_x2(lnOpen, bar_index + 2)
+        if not na(lbOpen)
+            label.set_xy(lbOpen, bar_index + 2, dOpenPrice)
     if i_showLine and not na(lnLock)
         line.set_x2(lnLock, bar_index + 2)
+        if not na(lbLock)
+            label.set_xy(lbLock, bar_index + 2, todayLockPx)
 
 // ============================================================================
-// 5. 7-DAY SETTLEMENT PANEL (RENDERED ON barstate.islast)
+// 5. 7-DAY SETTLEMENT PANEL (CELL MERGES DONE ONCE ON barstate.isfirst!)
 // ============================================================================
 string tblPos = i_pos == "右下角" ? position.bottom_right : i_pos == "左下角" ? position.bottom_left : position.top_right
 var table pnl = table.new(tblPos, 5, 11, bgcolor=color.new(C_BG, 10), border_color=C_BDR, border_width=1, frame_color=C_BDR, frame_width=1)
+
+if barstate.isfirst and isEnabled
+    table.merge_cells(pnl, 0, 0, 2, 0)
+    table.merge_cells(pnl, 3, 0, 4, 0)
+    table.merge_cells(pnl, 2, 1, 4, 1)
+    table.merge_cells(pnl, 0, 10, 2, 10)
+    table.merge_cells(pnl, 3, 10, 4, 10)
 
 f_tierText(float sc) =>
     na(sc) ? "持平" : sc >= 68.0 ? "較強" : sc >= 42.0 ? "一般" : "低信心"
@@ -298,25 +310,22 @@ f_tierColor(float sc) =>
     na(sc) ? C_DIM : sc >= 68.0 ? C_BULL : sc >= 42.0 ? C_GOLD : C_BEAR
 
 if barstate.islast
-    table.clear(pnl, 0, 0, 4, 10)
     if not isEnabled
         table.cell(pnl, 0, 0, "HE 30m Stat", text_color=C_GOLD, text_size=size.small)
         table.cell(pnl, 1, 0, "僅支援 1m/3m/5m/15m", text_color=C_DIM, text_size=size.small)
     else
         // Header Row 0
         table.cell(pnl, 0, 0, "首 30m 動能統計", text_color=C_GOLD, text_size=size.small, text_halign=text.align_left)
-        table.merge_cells(pnl, 0, 0, 2, 0)
         table.cell(pnl, 3, 0, syminfo.ticker, text_color=C_BULL_ALT, text_size=size.small, text_halign=text.align_right)
-        table.merge_cells(pnl, 3, 0, 4, 0)
 
-        // Today live/locked summary Row 1
+        // Today live/locked summary Row 1 (includes VWAP alignment)
         string tdDirTxt = not dayStarted ? "未開市" : not dayLocked ? "統計中…" : todayDir == 1 ? "鎖多 ▲" : todayDir == -1 ? "鎖空 ▼" : "持平略過"
         color  tdDirCol = todayDir == 1 ? C_BULL : todayDir == -1 ? C_BEAR : C_GOLD
-        string tdScTxt  = dayLocked and not na(todayScore) ? str.tostring(todayScore, "#") + "分 (" + f_tierText(todayScore) + ")" : "-"
-        table.cell(pnl, 0, 1, "今日狀態", text_color=C_DIM, text_size=size.small, text_halign=text.align_left)
+        string vwapTag  = dayLocked and not na(todayVwap) and not na(todayLockPx) ? (todayLockPx >= todayVwap ? " · >VWAP" : " · <VWAP") : ""
+        string tdScTxt  = dayLocked and not na(todayScore) ? str.tostring(todayScore, "#") + "分 (" + f_tierText(todayScore) + ")" + vwapTag : "-"
+        table.cell(pnl, 0, 1, "今日", text_color=C_DIM, text_size=size.small, text_halign=text.align_left)
         table.cell(pnl, 1, 1, tdDirTxt, text_color=tdDirCol, text_size=size.small)
-        table.cell(pnl, 2, 1, tdScTxt, text_color=f_tierColor(todayScore), text_size=size.small)
-        table.merge_cells(pnl, 2, 1, 4, 1)
+        table.cell(pnl, 2, 1, tdScTxt, text_color=f_tierColor(todayScore), text_size=size.small, text_halign=text.align_right)
 
         // Table columns header Row 2
         table.cell(pnl, 0, 2, "日期", text_color=C_DIM, text_size=size.tiny)
@@ -325,40 +334,45 @@ if barstate.islast
         table.cell(pnl, 3, 2, "開 / 收", text_color=C_DIM, text_size=size.tiny)
         table.cell(pnl, 4, 2, "結果", text_color=C_DIM, text_size=size.tiny)
 
-        int cnt = array.size(recDates)
+        int cnt       = array.size(recDates)
         int validDays = 0
         int hitDays   = 0
-        for idx = 0 to cnt - 1
-            int rev = cnt - 1 - idx
+        for idx = 0 to 6
             int row = 3 + idx
-            string dt = array.get(recDates, rev)
-            int    dr = array.get(recDirs, rev)
-            float  sc = array.get(recScores, rev)
-            float  op = array.get(recOpens, rev)
-            float  cl = array.get(recCloses, rev)
-            int    ht = array.get(recHits, rev)
+            if idx < cnt
+                int    rev = cnt - 1 - idx
+                string dt  = array.get(recDates, rev)
+                int    dr  = array.get(recDirs, rev)
+                float  sc  = array.get(recScores, rev)
+                float  op  = array.get(recOpens, rev)
+                float  cl  = array.get(recCloses, rev)
+                int    ht  = array.get(recHits, rev)
 
-            if ht != 0
-                validDays += 1
-                if ht == 1
-                    hitDays += 1
+                if ht != 0
+                    validDays += 1
+                    if ht == 1
+                        hitDays += 1
 
-            string drS = dr == 1 ? "多 ▲" : dr == -1 ? "空 ▼" : "平 —"
-            color  drC = dr == 1 ? C_BULL : dr == -1 ? C_BEAR : C_DIM
-            string scS = na(sc) ? "-" : str.tostring(sc, "#") + " " + f_tierText(sc)
-            string ocS = str.tostring(op, format.mintick) + "/" + str.tostring(cl, format.mintick)
-            string htS = ht == 1 ? "✓ 命中" : ht == -1 ? "✗ 失手" : "—"
-            color  htC = ht == 1 ? C_BULL : ht == -1 ? C_BEAR : C_DIM
+                string drS = dr == 1 ? "多 ▲" : dr == -1 ? "空 ▼" : "平 —"
+                color  drC = dr == 1 ? C_BULL : dr == -1 ? C_BEAR : C_DIM
+                string scS = na(sc) ? "-" : str.tostring(sc, "#") + " " + f_tierText(sc)
+                string ocS = str.tostring(op, format.mintick) + "/" + str.tostring(cl, format.mintick)
+                string htS = ht == 1 ? "✓ 命中" : ht == -1 ? "✗ 失手" : "—"
+                color  htC = ht == 1 ? C_BULL : ht == -1 ? C_BEAR : C_DIM
 
-            table.cell(pnl, 0, row, dt, text_color=C_WHITE, text_size=size.tiny)
-            table.cell(pnl, 1, row, drS, text_color=drC, text_size=size.tiny)
-            table.cell(pnl, 2, row, scS, text_color=f_tierColor(sc), text_size=size.tiny)
-            table.cell(pnl, 3, row, ocS, text_color=C_DIM, text_size=size.tiny)
-            table.cell(pnl, 4, row, htS, text_color=htC, text_size=size.tiny)
+                table.cell(pnl, 0, row, dt,  text_color=C_WHITE, text_size=size.tiny)
+                table.cell(pnl, 1, row, drS, text_color=drC, text_size=size.tiny)
+                table.cell(pnl, 2, row, scS, text_color=f_tierColor(sc), text_size=size.tiny)
+                table.cell(pnl, 3, row, ocS, text_color=C_DIM, text_size=size.tiny)
+                table.cell(pnl, 4, row, htS, text_color=htC, text_size=size.tiny)
+            else
+                table.cell(pnl, 0, row, "-", text_color=C_DIM, text_size=size.tiny)
+                table.cell(pnl, 1, row, "-", text_color=C_DIM, text_size=size.tiny)
+                table.cell(pnl, 2, row, "-", text_color=C_DIM, text_size=size.tiny)
+                table.cell(pnl, 3, row, "-", text_color=C_DIM, text_size=size.tiny)
+                table.cell(pnl, 4, row, "-", text_color=C_DIM, text_size=size.tiny)
 
         // Footer summary Row 10
-        string rateTxt = validDays > 0 ? str.tostring(hitDays) + "/" + str.tostring(validDays) + " (" + str.tostring(hitDays * 100.0 / validDays, "#.#") + "%)" : "尚無已結算樣本"
+        string rateTxt = validDays > 0 ? str.tostring(hitDays) + "/" + str.tostring(validDays) + " (" + str.tostring(hitDays * 100.0 / validDays, "#.#") + "%)" : "尚無樣本"
         table.cell(pnl, 0, 10, "近 7 日命中率", text_color=C_GOLD, text_size=size.small, text_halign=text.align_left)
-        table.merge_cells(pnl, 0, 10, 2, 10)
         table.cell(pnl, 3, 10, rateTxt, text_color=C_BULL_ALT, text_size=size.small, text_halign=text.align_right)
-        table.merge_cells(pnl, 3, 10, 4, 10)

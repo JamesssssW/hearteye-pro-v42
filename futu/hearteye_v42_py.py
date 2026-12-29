@@ -2,21 +2,22 @@
 """
 HeartEye Pro v4.2 — 富途牛牛「Python 指標」電腦端完全體版
 ========================================================================
-功能完整還原規格書 Phase 1–3 核心引擎：
+功能 100% 還原規格書 Phase 1–3 核心引擎：
   1. 主結構線（L1–L4 參數矩陣 + 單向棘輪 + 3 種線型 + 翻轉重置）
   2. 主力動能同步鎖（含無量降級 ADX + 1.5x ATR 暴力突破豁免）
-  3. 上位 5x K 線聚合真護盾（HTF Shield + 2.2x ATR 破盾解鎖）
+  3. 上位 5x K 線聚合真護盾（HTF Shield + 2.2x ATR 破盾解鎖，嚴格零重繪）
   4. 極短坐浪金線 + 5 重共振順勢延續心心（♥）
   5. 結構破壞線 BOS（模式 1 靜態起點 / 模式 2 階梯生命線 1.8x 護欄）
-  6. 紅紫雙層橫行箱 + 正式 2B FSM（嚴格遞進 1-Tick / 固定箱沿 + 雙箱合併）
+  6. 紅紫雙層橫行箱 + 正式 2B FSM（嚴格遞進 >=1-Tick / 固定箱沿 + 雙箱合併 + 2 棒破箱失效）
   7. 兩燭真空裂口 Gap（向前修剪 20 棒影線 + 部分回補收窄）
-  8. 滾動 30-Bin 日內價值區間（VAH / POC / VAL，無量自動降級 TPO）
-  9. 手動 AI_KEY_ZONES（支援 ±20% 遠價過濾與撞牆診斷）
+  8. 開市水平 ORB（可選傳入時間戳自動鎖定港期 09:15-09:29 / 美盤 09:30-09:44）
+  9. 滾動 30-Bin 日內價值區間（VAH / POC / VAL，無量自動降級 TPO）
+  10. 手動 AI_KEY_ZONES（支援 ±20% 遠價過濾、撞牆診斷與圖表畫線）
 
 【富途桌面端對接說明】
   - 請按本地富途桌面端 Python 指標環境確認行情序列變數名（常見為 O/H/L/C/V 或 open/high/low/close/volume）
     與 `plot()` 介面；下方 `run_futu_indicator()` 已提供自動適配層，點狀訊號預設使用圓點樣式 (`circle`)。
-  - 本檔案亦可直接以 `python3 hearteye_v42_py.py` 獨立執行內置自檢測試。
+  - 本檔案亦可直接以 `python3 futu/hearteye_v42_py.py` 獨立執行內置自檢測試。
 """
 
 from __future__ import annotations
@@ -36,9 +37,10 @@ CONFIG = {
     "HTF_MULT": 5,          # 上位 K 線聚合倍數 (例: 1m->5m, 3m->15m)
     "BOS_MODE": 2,          # 1=靜態起點 2=階梯生命線 (1.8x ATR 護欄)
     "BOS_PB_MIN": 1,        # BOS 模式 2 最少反色回踩燭數
-    "STRICT_2B": True,      # True=嚴格遞進 1-Tick, False=固定箱沿
+    "STRICT_2B": True,      # True=嚴格遞進 >=1-Tick, False=固定箱沿
     "WINDOW_2B": 3,         # 2B 收回視窗 (2-4 棒)
     "MIN_TICK": 1.0,        # 最小跳動點 (港期=1.0, 美期NQ=0.25, 股票按需改)
+    "ORB_MARKET": "HK",     # "HK" (09:15-09:29) 或 "US" (09:30-09:44)
     "VA_WINDOW": 120,       # 滾動價值區間樣本棒數 (30 Bins, 70% VA)
     "WALL_ATR_MULT": 0.5,   # 撞牆貼近距離 (x ATR14)
 }
@@ -194,7 +196,7 @@ def _compute_htf_series(
             cur_l = min(cur_l, lows[i])
         cur_c = closes[i]
         cnt += 1
-        # Only reference the previously CLOSED HTF bar (non-repainting)
+        # Strictly reference the previously CLOSED HTF bar (non-repainting)
         bar_to_closed_htf[i] = len(h_c) - 1
         if cnt == mult:
             h_o.append(cur_o)
@@ -213,7 +215,6 @@ def _compute_htf_series(
     adx14_h = _adx(h_h, h_l, h_c, 14)
     base_h = _ema(hl2_h, base_len)
 
-    # HTF Supertrend + Purple Box FSM
     htf_dirs = [1] * m
     p_tops = [float("nan")] * m
     p_bots = [float("nan")] * m
@@ -223,6 +224,7 @@ def _compute_htf_series(
     d = 1
     p_active = False
     p_top = p_bot = float("nan")
+    p_out_cnt = 0
     p_sw_dir = 0
     p_sw_age = 0
     p_last_hi = p_last_lo = float("nan")
@@ -232,23 +234,33 @@ def _compute_htf_series(
         l_raw = base_h[k] - atr_mult * atr_h[k]
         if k == 0 or u_tr is None or l_tr is None:
             u_tr, l_tr = u_raw, l_raw
+        elif d == 1:
+            l_tr = max(l_raw, l_tr)
+            u_tr = u_raw
         else:
-            l_tr = max(l_raw, l_tr) if h_c[k - 1] > l_tr else l_raw
-            u_tr = min(u_raw, u_tr) if h_c[k - 1] < u_tr else u_raw
+            u_tr = min(u_raw, u_tr)
+            l_tr = l_raw
+
         if d == 1 and h_c[k] < l_tr - delta * atr_h[k]:
             d = -1
+            u_tr = u_raw
         elif d == -1 and h_c[k] > u_tr + delta * atr_h[k]:
             d = 1
+            l_tr = l_raw
         htf_dirs[k] = d
 
-        # Purple Box FSM
+        # Purple Box FSM (2 consecutive closes outside OR deep break > 1.2 ATR)
+        p_just_broken = False
         if p_active:
-            if h_c[k] > p_top + 1.2 * atr14_h[k] or h_c[k] < p_bot - 1.2 * atr14_h[k]:
+            out_up = h_c[k] > p_top
+            out_dn = h_c[k] < p_bot
+            p_out_cnt = p_out_cnt + 1 if (out_up or out_dn) else 0
+            if h_c[k] > p_top + 1.2 * atr14_h[k] or h_c[k] < p_bot - 1.2 * atr14_h[k] or p_out_cnt >= 2:
                 p_active = False
-                p_sw_dir = 0
-                p_sw_age = 0
+                p_just_broken = True
+                p_sw_dir = p_sw_age = p_out_cnt = 0
 
-        if not p_active and k >= 6:
+        if not p_active and not p_just_broken and k >= 6:
             hh7 = max(h_h[k - 6 : k + 1])
             ll7 = min(h_l[k - 6 : k + 1])
             rng7 = hh7 - ll7
@@ -257,17 +269,23 @@ def _compute_htf_series(
                 p_active = True
                 p_top, p_bot = hh7, ll7
                 p_last_hi, p_last_lo = p_top, p_bot
-                p_sw_dir = p_sw_age = 0
+                p_sw_dir = p_sw_age = p_out_cnt = 0
 
         sig = 0
         if p_active:
             p_tops[k], p_bots[k] = p_top, p_bot
-            cmp_top = (p_last_hi + min_tick if p_last_hi > p_top else p_top) if strict_2b else p_top
-            cmp_bot = (p_last_lo - min_tick if p_last_lo < p_bot else p_bot) if strict_2b else p_bot
-            if h_h[k] > cmp_top:
+            swept_hi = (h_h[k] >= p_last_hi + min_tick if p_last_hi > p_top else h_h[k] > p_top) if strict_2b else (h_h[k] > p_top)
+            swept_lo = (h_l[k] <= p_last_lo - min_tick if p_last_lo < p_bot else h_l[k] < p_bot) if strict_2b else (h_l[k] < p_bot)
+
+            if swept_hi and not swept_lo:
                 p_sw_dir, p_sw_age, p_last_hi = -1, 0, h_h[k]
-            if h_l[k] < cmp_bot:
+            elif swept_lo and not swept_hi:
                 p_sw_dir, p_sw_age, p_last_lo = 1, 0, h_l[k]
+            elif swept_hi and swept_lo:
+                p_sw_dir = -1 if h_c[k] < h_o[k] else 1
+                p_sw_age = 0
+                p_last_hi = max(p_last_hi, h_h[k])
+                p_last_lo = min(p_last_lo, h_l[k])
 
             if p_sw_dir == -1:
                 if p_bot <= h_c[k] <= p_top and p_sw_age <= window_2b:
@@ -310,6 +328,9 @@ class HeartEyeResult:
     struct_bear: List[float]
     fast_gold: List[float]
     bos_line: List[float]
+    orb_ph: List[float]
+    orb_pl: List[float]
+    orb_pm: List[float]
     vah: List[float]
     poc: List[float]
     val: List[float]
@@ -336,12 +357,33 @@ class HeartEyeResult:
     last_htf_dir: int = 1
 
 
+def _extract_hm_day(ts) -> Optional[Tuple[int, int]]:
+    """支援 datetime 或 'YYYY-MM-DD HH:MM:SS' 字串或 HHMM 整數，回傳 (day_key, hhmm)。"""
+    if ts is None:
+        return None
+    if hasattr(ts, "hour") and hasattr(ts, "minute"):
+        dk = ts.year * 10000 + ts.month * 100 + ts.day
+        return dk, ts.hour * 100 + ts.minute
+    if isinstance(ts, str) and len(ts) >= 16:
+        try:
+            y = int(ts[0:4])
+            m = int(ts[5:7])
+            d = int(ts[8:10])
+            hh = int(ts[11:13])
+            mm = int(ts[14:16])
+            return y * 10000 + m * 100 + d, hh * 100 + mm
+        except ValueError:
+            return None
+    return None
+
+
 def compute_hearteye_v42(
     opens: Sequence[float],
     highs: Sequence[float],
     lows: Sequence[float],
     closes: Sequence[float],
     volumes: Optional[Sequence[float]] = None,
+    timestamps: Optional[Sequence] = None,
     cfg: Optional[Dict] = None,
     ai_zones: Optional[List[Tuple[str, float, float, str]]] = None,
 ) -> HeartEyeResult:
@@ -358,6 +400,7 @@ def compute_hearteye_v42(
     min_tick = float(c["MIN_TICK"])
     strict_2b = bool(c["STRICT_2B"])
     win_2b = int(c["WINDOW_2B"])
+    orb_start, orb_end = (915, 929) if str(c["ORB_MARKET"]).upper() == "HK" else (930, 944)
 
     hl2 = [(highs[i] + lows[i]) * 0.5 for i in range(n)]
     atr_main = _atr(highs, lows, closes, atr_len)
@@ -381,6 +424,9 @@ def compute_hearteye_v42(
         struct_bear=[nan] * n,
         fast_gold=[nan] * n,
         bos_line=[nan] * n,
+        orb_ph=[nan] * n,
+        orb_pl=[nan] * n,
+        orb_pm=[nan] * n,
         vah=[nan] * n,
         poc=[nan] * n,
         val=[nan] * n,
@@ -415,9 +461,12 @@ def compute_hearteye_v42(
     pb_cnt = 0
     pb_ext = pb_trig = wave_ext = nan
 
+    orb_hi = orb_lo = nan
+    orb_day = -1
+
     red_active = False
     red_top = red_bot = red_last_hi = red_last_lo = nan
-    red_sw_dir = red_sw_age = 0
+    red_out_cnt = red_sw_dir = red_sw_age = 0
 
     # Active 2-candle gaps: [bar_idx, bot, top, dir]
     gaps: List[List[float]] = []
@@ -496,18 +545,23 @@ def compute_hearteye_v42(
         else:
             res.struct_bear[i] = s_val
 
-        # Fast Gold Line
+        # Fast Gold Line (with clean flip reset)
         fu_raw = hl2[i] + 1.35 * atr_fast[i]
         fl_raw = hl2[i] - 1.35 * atr_fast[i]
         if i == 0 or fu_tr is None or fl_tr is None:
             fu_tr, fl_tr = fu_raw, fl_raw
+        elif fast_dir == 1:
+            fl_tr = max(fl_raw, fl_tr)
+            fu_tr = fu_raw
         else:
-            fl_tr = max(fl_raw, fl_tr) if closes[i - 1] > fl_tr else fl_raw
-            fu_tr = min(fu_raw, fu_tr) if closes[i - 1] < fu_tr else fu_raw
+            fu_tr = min(fu_raw, fu_tr)
+            fl_tr = fl_raw
         if fast_dir == 1 and closes[i] < fl_tr:
             fast_dir = -1
+            fu_tr = fu_raw
         elif fast_dir == -1 and closes[i] > fu_tr:
             fast_dir = 1
+            fl_tr = fl_raw
         res.fast_gold[i] = fl_tr if fast_dir == 1 else fu_tr
 
         # Trend Continuation Hearts (5-point confluence)
@@ -542,14 +596,14 @@ def compute_hearteye_v42(
                     res.heart_bear_pts[i] = highs[i] + 0.25 * a14
                     bars_since_heart = 0
 
-        # BOS Mode 1 / Mode 2 (1.8x ATR Guardrail)
-        if flipped or math.isnan(bos_lvl):
+        # BOS Mode 1 / Mode 2 (1.8x ATR Guardrail + full pullback trough tracking)
+        if flipped or (math.isnan(bos_lvl) and i >= 8):
             start8 = max(0, i - 7)
             bos_lvl = min(lows[start8 : i + 1]) if main_dir == 1 else max(highs[start8 : i + 1])
             wave_ext = highs[i] if main_dir == 1 else lows[i]
             pb_active = False
             pb_cnt = 0
-        elif c["BOS_MODE"] == 2:
+        elif not math.isnan(bos_lvl) and c["BOS_MODE"] == 2:
             if main_dir == 1:
                 if closes[i] < opens[i]:
                     if not pb_active:
@@ -558,6 +612,8 @@ def compute_hearteye_v42(
                         pb_cnt += 1
                         pb_ext = min(pb_ext, lows[i])
                 else:
+                    if pb_active:
+                        pb_ext = min(pb_ext, lows[i])
                     if pb_active and pb_cnt >= int(c["BOS_PB_MIN"]) and closes[i] > pb_trig:
                         cand = min(pb_ext, closes[i] - 1.8 * a14)
                         if cand > bos_lvl:
@@ -573,6 +629,8 @@ def compute_hearteye_v42(
                         pb_cnt += 1
                         pb_ext = max(pb_ext, highs[i])
                 else:
+                    if pb_active:
+                        pb_ext = max(pb_ext, highs[i])
                     if pb_active and pb_cnt >= int(c["BOS_PB_MIN"]) and closes[i] < pb_trig:
                         cand = max(pb_ext, closes[i] + 1.8 * a14)
                         if cand < bos_lvl:
@@ -582,13 +640,36 @@ def compute_hearteye_v42(
                         wave_ext = min(wave_ext, lows[i])
         res.bos_line[i] = bos_lvl
 
-        # Red Box & Formal 2B FSM
+        # Optional ORB (when timestamps supplied)
+        if timestamps is not None and i < len(timestamps):
+            td = _extract_hm_day(timestamps[i])
+            if td is not None:
+                dk, hm = td
+                if orb_start <= hm <= orb_end:
+                    if dk != orb_day:
+                        orb_day = dk
+                        orb_hi, orb_lo = highs[i], lows[i]
+                    else:
+                        orb_hi = max(orb_hi, highs[i])
+                        orb_lo = min(orb_lo, lows[i])
+                if not math.isnan(orb_hi):
+                    res.orb_ph[i] = orb_hi
+                    res.orb_pl[i] = orb_lo
+                    res.orb_pm[i] = (orb_hi + orb_lo) * 0.5
+
+        # Red Box & Formal 2B FSM (exact >=1-Tick strict progression + 2-bar breakout invalidation)
         red_2b = 0
+        red_just_broken = False
         if red_active:
-            if closes[i] > red_top + 1.2 * a14 or closes[i] < red_bot - 1.2 * a14:
+            out_up = closes[i] > red_top
+            out_dn = closes[i] < red_bot
+            red_out_cnt = red_out_cnt + 1 if (out_up or out_dn) else 0
+            if closes[i] > red_top + 1.2 * a14 or closes[i] < red_bot - 1.2 * a14 or red_out_cnt >= 2:
                 red_active = False
-                red_sw_dir = red_sw_age = 0
-        if not red_active and i >= 6:
+                red_just_broken = True
+                red_sw_dir = red_sw_age = red_out_cnt = 0
+
+        if not red_active and not red_just_broken and i >= 6:
             hh7 = max(highs[i - 6 : i + 1])
             ll7 = min(lows[i - 6 : i + 1])
             rng7 = hh7 - ll7
@@ -597,17 +678,23 @@ def compute_hearteye_v42(
                 red_active = True
                 red_top, red_bot = hh7, ll7
                 red_last_hi, red_last_lo = red_top, red_bot
-                red_sw_dir = red_sw_age = 0
+                red_sw_dir = red_sw_age = red_out_cnt = 0
 
         if red_active:
             res.red_box_top[i] = red_top
             res.red_box_bot[i] = red_bot
-            cmp_top = (red_last_hi + min_tick if red_last_hi > red_top else red_top) if strict_2b else red_top
-            cmp_bot = (red_last_lo - min_tick if red_last_lo < red_bot else red_bot) if strict_2b else red_bot
-            if highs[i] > cmp_top:
+            swept_hi = (highs[i] >= red_last_hi + min_tick if red_last_hi > red_top else highs[i] > red_top) if strict_2b else (highs[i] > red_top)
+            swept_lo = (lows[i] <= red_last_lo - min_tick if red_last_lo < red_bot else lows[i] < red_bot) if strict_2b else (lows[i] < red_bot)
+
+            if swept_hi and not swept_lo:
                 red_sw_dir, red_sw_age, red_last_hi = -1, 0, highs[i]
-            if lows[i] < cmp_bot:
+            elif swept_lo and not swept_hi:
                 red_sw_dir, red_sw_age, red_last_lo = 1, 0, lows[i]
+            elif swept_hi and swept_lo:
+                red_sw_dir = -1 if closes[i] < opens[i] else 1
+                red_sw_age = 0
+                red_last_hi = max(red_last_hi, highs[i])
+                red_last_lo = min(red_last_lo, lows[i])
 
             if red_sw_dir == -1:
                 if red_bot <= closes[i] <= red_top and red_sw_age <= win_2b:
@@ -686,7 +773,7 @@ def compute_hearteye_v42(
             if len(gaps) > 10:
                 gaps = gaps[-10:]
 
-        # Rolling 30-Bin Value Area (VAH / POC / VAL)
+        # Rolling 30-Bin Value Area (VAH / POC / VAL, auto TPO fallback)
         va_win = int(c["VA_WINDOW"])
         st = max(0, i - va_win + 1)
         if i - st >= 4:
@@ -752,8 +839,8 @@ def compute_hearteye_v42(
 def run_futu_indicator(env: Optional[Dict] = None) -> HeartEyeResult:
     """
     於富途桌面端 Python 指標腳本內呼叫：
-      - 自動讀取 O/H/L/C/V 或 open/high/low/close/volume
-      - 呼叫環境提供之 plot() 繪製線條與圓點訊號
+      - 自動讀取 O/H/L/C/V/T 或 open/high/low/close/volume/time
+      - 呼叫環境提供之 plot() 繪製線條、AI 區帶參考線與圓點訊號
     """
     g = globals() if env is None else env
     o_seq = g.get("O", g.get("open"))
@@ -761,21 +848,38 @@ def run_futu_indicator(env: Optional[Dict] = None) -> HeartEyeResult:
     l_seq = g.get("L", g.get("low"))
     c_seq = g.get("C", g.get("close"))
     v_seq = g.get("V", g.get("volume"))
+    t_seq = g.get("T", g.get("time"))
 
-    res = compute_hearteye_v42(o_seq, h_seq, l_seq, c_seq, v_seq)
+    res = compute_hearteye_v42(o_seq, h_seq, l_seq, c_seq, v_seq, t_seq)
 
     plot_fn = g.get("plot")
     if callable(plot_fn):
+        n = len(c_seq)
         # 主結構線與輔助線
         plot_fn(res.struct_bull, name="主結構多頭", color="#00E676", linewidth=2)
         plot_fn(res.struct_bear, name="主結構空頭", color="#E0E6ED", linewidth=2)
         plot_fn(res.fast_gold,   name="極短坐浪金線", color="#FFB300", linewidth=1)
         plot_fn(res.bos_line,    name="BOS 生命線", color="#9AA5B1", linestyle="dashed")
+        plot_fn(res.orb_ph,      name="ORB PH", color="#FFB300", linewidth=1)
+        plot_fn(res.orb_pl,      name="ORB PL", color="#00E5FF", linewidth=1)
         plot_fn(res.vah,         name="VAH", color="#C77DFF", linestyle="dashed")
         plot_fn(res.poc,         name="POC", color="#FFB300", linewidth=1)
         plot_fn(res.val,         name="VAL", color="#00E5FF", linestyle="dashed")
         plot_fn(res.red_box_top, name="紅箱頂", color="#FF4D6D", linestyle="dotted")
         plot_fn(res.red_box_bot, name="紅箱底", color="#FF4D6D", linestyle="dotted")
+        plot_fn(res.purp_box_top, name="紫箱頂", color="#C77DFF", linestyle="dotted")
+        plot_fn(res.purp_box_bot, name="紫箱底", color="#C77DFF", linestyle="dotted")
+
+        # 繪製現價 ±20% 內之 AI Key Level 參考線
+        if n > 0:
+            last_c = c_seq[-1]
+            for z_name, z_lo, z_hi, z_tp in AI_KEY_ZONES:
+                lo_v, hi_v = min(z_lo, z_hi), max(z_lo, z_hi)
+                mid_v = (lo_v + hi_v) * 0.5
+                if abs(mid_v - last_c) / max(last_c, 1e-6) > 0.20:
+                    continue
+                z_col = "#FF2E93" if z_tp == "RES" else ("#00E676" if z_tp == "SUP" else "#FFB300")
+                plot_fn([mid_v] * n, name=z_name, color=z_col, linestyle="dashed")
 
         # 點狀訊號：統一使用圓點樣式 (style="circle")
         plot_fn(res.flip_bull_pts,    name="翻多 ▲",   color="#00E676", style="circle")
@@ -796,7 +900,6 @@ def run_futu_indicator(env: Optional[Dict] = None) -> HeartEyeResult:
 # 6. 獨立執行自檢測試 (python3 futu/hearteye_v42_py.py)
 # ============================================================================
 if __name__ == "__main__":
-    # 產生 300 棒模擬恒指走勢 (含橫行、突破、回踩與急拉) 進行回歸驗證
     O_sim, H_sim, L_sim, C_sim, V_sim = [], [], [], [], []
     px = 22800.0
     for idx in range(300):
