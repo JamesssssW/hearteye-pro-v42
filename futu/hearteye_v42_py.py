@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
-# HeartEye Pro v4.2 - Futu Desktop Python Indicator (Sandbox Safe)
-# Rules: 0 imports, 0 range() (while loops only), 0 dataclasses/typing,
-#        top-level indicator() + plot() calls, plot names <= 25 chars.
+# HeartEye Pro v4.2 - Futu Desktop Python Indicator (Official Manual Compliant)
+# Built strictly against Futu Python Indicator Manual:
+#   - Official allowed import only: from fdatetime import day, hour, minute
+#   - Sequence.apply() conversion for all plot()/plot_fillcolor()/plot_icon()/plot_text()
+#   - Color.rgb(r,g,b,a), Line.*, Shape.*, ~is_na() boolean Sequence masks
 
-indicator('HE42', 'HeartEye v4.2', True)
+indicator('HE42', 'HeartEye v4.2', True, 'HeartEye Pro v4.2 主圖結構與動能系統')
+
+from fdatetime import day, hour, minute
 
 # Default AI Key Level zones: (name, low, high, type: 'RES'|'SUP'|'PIVOT')
 AI_KEY_ZONES = [
@@ -53,6 +57,39 @@ def _to_float_list(seq):
             out.append(float(v))
         i = i + 1
     return out
+
+
+def _to_int_list(seq):
+    raw = seq
+    if hasattr(seq, 'values'):
+        raw = seq.values
+    out = []
+    if raw is None:
+        return out
+    n = len(raw)
+    i = 0
+    while i < n:
+        v = raw[i]
+        if v is None:
+            out.append(0)
+        else:
+            out.append(int(v))
+        i = i + 1
+    return out
+
+
+def _list_to_seq(base_seq, arr):
+    state = [0]
+    n = len(arr)
+
+    def _pick(_x):
+        idx = state[0]
+        state[0] = idx + 1
+        if idx < n:
+            return arr[idx]
+        return NAN
+
+    return base_seq.apply(_pick)
 
 
 def _ema(values, period):
@@ -398,7 +435,7 @@ def _compute_htf_series(opens, highs, lows, closes, mult, atr_len, base_len, atr
     return htf_dir_bar, pbox_top_bar, pbox_bot_bar, p2b_sig_bar
 
 
-def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_zones=None):
+def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_zones=None, days=None, hours=None, minutes=None):
     c = {
         'LEVEL': 4,
         'LINE_STYLE': 1,
@@ -407,6 +444,7 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
         'HTF_MULT': 5,
         'BOS_MODE': 2,
         'BOS_PB_MIN': 1,
+        'ORB_MODE': 1,
         'STRICT_2B': 1,
         'WINDOW_2B': 3,
         'MIN_TICK': 1.0,
@@ -423,6 +461,20 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
         vols = volumes
     else:
         vols = _make_list(n, 0.0)
+
+    has_dt = (
+        days is not None and len(days) == n
+        and hours is not None and len(hours) == n
+        and minutes is not None and len(minutes) == n
+    )
+    is_intraday = False
+    if has_dt:
+        k_dt = 0
+        while k_dt < n:
+            if hours[k_dt] != 0 or minutes[k_dt] != 0:
+                is_intraday = True
+                break
+            k_dt = k_dt + 1
 
     lvl = int(c['LEVEL'])
     if lvl < 1:
@@ -445,6 +497,7 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
     line_style = int(c['LINE_STYLE'])
     bos_mode = int(c['BOS_MODE'])
     bos_pb_min = int(c['BOS_PB_MIN'])
+    orb_mode = int(c['ORB_MODE'])
     va_win = int(c['VA_WINDOW'])
     wall_atr_mult = float(c['WALL_ATR_MULT'])
 
@@ -481,6 +534,8 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
     vah = _make_list(n, NAN)
     poc = _make_list(n, NAN)
     val = _make_list(n, NAN)
+    orb_high = _make_list(n, NAN)
+    orb_low = _make_list(n, NAN)
     red_box_top = _make_list(n, NAN)
     red_box_bot = _make_list(n, NAN)
     flip_bull_pts = _make_list(n, NAN)
@@ -493,6 +548,10 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
     sig_2b_bear_pts = _make_list(n, NAN)
     dual_2b_bull_pts = _make_list(n, NAN)
     dual_2b_bear_pts = _make_list(n, NAN)
+
+    sess_start = 0
+    cur_orb_hi = NAN
+    cur_orb_lo = NAN
 
     u_tr = None
     l_tr = None
@@ -874,8 +933,30 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
             if len(gaps) > 10:
                 gaps = gaps[len(gaps) - 10:]
 
-        # Rolling 30-Bin Value Area (VAH / POC / VAL, auto TPO fallback)
-        st = 0 if i < (va_win - 1) else (i - va_win + 1)
+        # Intraday session reset + ORB (Opening Range Breakout)
+        if has_dt and is_intraday:
+            if i == 0 or days[i] != days[i - 1]:
+                sess_start = i
+                cur_orb_hi = NAN
+                cur_orb_lo = NAN
+            if orb_mode > 0:
+                hm = hours[i] * 100 + minutes[i]
+                in_orb = (orb_mode == 1 and hm >= 915 and hm < 930) or (orb_mode == 2 and hm >= 930 and hm < 945)
+                if in_orb:
+                    if _isnan(cur_orb_hi) or highs[i] > cur_orb_hi:
+                        cur_orb_hi = highs[i]
+                    if _isnan(cur_orb_lo) or lows[i] < cur_orb_lo:
+                        cur_orb_lo = lows[i]
+                orb_high[i] = cur_orb_hi
+                orb_low[i] = cur_orb_lo
+
+        # 30-Bin Value Area (session-based on intraday, rolling on daily, auto TPO fallback)
+        if has_dt and is_intraday:
+            st = sess_start
+            if i - st >= va_win:
+                st = i - va_win + 1
+        else:
+            st = 0 if i < (va_win - 1) else (i - va_win + 1)
         if i - st >= 4:
             s_hi = _max_slice(highs, st, i)
             s_lo = _min_slice(lows, st, i)
@@ -958,6 +1039,8 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
         'vah': vah,
         'poc': poc,
         'val': val,
+        'orb_high': orb_high,
+        'orb_low': orb_low,
         'red_box_top': red_box_top,
         'red_box_bot': red_box_bot,
         'purp_box_top': p_tops,
@@ -986,14 +1069,19 @@ if __name__ == '__main__':
     p_mom = input_parameter('MOMLOCK', 1)
     p_shield = input_parameter('SHIELD', 1)
     p_bos = input_parameter('BOSMODE', 2)
+    p_orb = input_parameter('ORBMODE', 1)
     p_strict = input_parameter('STRICT2B', 1)
     p_tick = input_parameter('MINTICK', 1.0)
 
+    c_seq = close()
     o_list = _to_float_list(open())
     h_list = _to_float_list(high())
     l_list = _to_float_list(low())
-    c_list = _to_float_list(close())
+    c_list = _to_float_list(c_seq)
     v_list = _to_float_list(vol())
+    d_list = _to_int_list(day(c_seq))
+    hr_list = _to_int_list(hour(c_seq))
+    mn_list = _to_int_list(minute(c_seq))
 
     cfg_in = {
         'LEVEL': p_level,
@@ -1001,32 +1089,69 @@ if __name__ == '__main__':
         'USE_MOM_LOCK': p_mom,
         'USE_SHIELD': p_shield,
         'BOS_MODE': p_bos,
+        'ORB_MODE': p_orb,
         'STRICT_2B': p_strict,
         'MIN_TICK': p_tick,
     }
-    res = compute_hearteye_v42(o_list, h_list, l_list, c_list, v_list, cfg_in, AI_KEY_ZONES)
+    res = compute_hearteye_v42(
+        o_list, h_list, l_list, c_list, v_list, cfg_in, AI_KEY_ZONES,
+        days=d_list, hours=hr_list, minutes=mn_list
+    )
 
-    # Lines (Futu plot arg order: name, series, color=...)
-    plot('BullLine', res['struct_bull'], color=Color.hex('#00E676'))
-    plot('BearLine', res['struct_bear'], color=Color.hex('#E0E6ED'))
-    plot('FastGold', res['fast_gold'], color=Color.hex('#FFB300'))
-    plot('BOS', res['bos_line'], color=Color.hex('#9AA5B1'))
-    plot('VAH', res['vah'], color=Color.hex('#C77DFF'))
-    plot('POC', res['poc'], color=Color.hex('#FFB300'))
-    plot('VAL', res['val'], color=Color.hex('#00E5FF'))
-    plot('RedTop', res['red_box_top'], color=Color.hex('#FF4D6D'))
-    plot('RedBot', res['red_box_bot'], color=Color.hex('#FF4D6D'))
-    plot('PurpTop', res['purp_box_top'], color=Color.hex('#C77DFF'))
-    plot('PurpBot', res['purp_box_bot'], color=Color.hex('#C77DFF'))
+    s_bull = _list_to_seq(c_seq, res['struct_bull'])
+    s_bear = _list_to_seq(c_seq, res['struct_bear'])
+    s_gold = _list_to_seq(c_seq, res['fast_gold'])
+    s_bos = _list_to_seq(c_seq, res['bos_line'])
+    s_vah = _list_to_seq(c_seq, res['vah'])
+    s_poc = _list_to_seq(c_seq, res['poc'])
+    s_val = _list_to_seq(c_seq, res['val'])
+    s_orbh = _list_to_seq(c_seq, res['orb_high'])
+    s_orbl = _list_to_seq(c_seq, res['orb_low'])
+    s_rtop = _list_to_seq(c_seq, res['red_box_top'])
+    s_rbot = _list_to_seq(c_seq, res['red_box_bot'])
+    s_ptop = _list_to_seq(c_seq, res['purp_box_top'])
+    s_pbot = _list_to_seq(c_seq, res['purp_box_bot'])
 
-    # Point signals (change style to dot/circle in Futu editor if supported)
-    plot('FlipBull', res['flip_bull_pts'], color=Color.hex('#00E676'))
-    plot('FlipBear', res['flip_bear_pts'], color=Color.hex('#FF2E93'))
-    plot('ShdBull', res['shield_bull_pts'], color=Color.hex('#00E5FF'))
-    plot('ShdBear', res['shield_bear_pts'], color=Color.hex('#E0E6ED'))
-    plot('HeartBull', res['heart_bull_pts'], color=Color.hex('#00E676'))
-    plot('HeartBear', res['heart_bear_pts'], color=Color.hex('#FF2E93'))
-    plot('2BBull', res['sig_2b_bull_pts'], color=Color.hex('#FF4D6D'))
-    plot('2BBear', res['sig_2b_bear_pts'], color=Color.hex('#FF4D6D'))
-    plot('Dual2BB', res['dual_2b_bull_pts'], color=Color.hex('#C77DFF'))
-    plot('Dual2BS', res['dual_2b_bear_pts'], color=Color.hex('#C77DFF'))
+    s_fb = _list_to_seq(c_seq, res['flip_bull_pts'])
+    s_fs = _list_to_seq(c_seq, res['flip_bear_pts'])
+    s_sb = _list_to_seq(c_seq, res['shield_bull_pts'])
+    s_ss = _list_to_seq(c_seq, res['shield_bear_pts'])
+    s_hb = _list_to_seq(c_seq, res['heart_bull_pts'])
+    s_hs = _list_to_seq(c_seq, res['heart_bear_pts'])
+    s_2bb = _list_to_seq(c_seq, res['sig_2b_bull_pts'])
+    s_2bs = _list_to_seq(c_seq, res['sig_2b_bear_pts'])
+    s_d2bb = _list_to_seq(c_seq, res['dual_2b_bull_pts'])
+    s_d2bs = _list_to_seq(c_seq, res['dual_2b_bear_pts'])
+
+    # Core trend & structure lines
+    plot('BullLine', s_bull, color=Color.rgb(0, 230, 118, 255), style=Line.line, linewidth=2)
+    plot('BearLine', s_bear, color=Color.rgb(224, 230, 237, 255), style=Line.line, linewidth=2)
+    plot('FastGold', s_gold, color=Color.rgb(255, 179, 0, 255), style=Line.line, linewidth=1)
+    plot('BOS', s_bos, color=Color.rgb(154, 165, 177, 255), style=Line.line_dashed, linewidth=1)
+
+    # Intraday Value Area & ORB
+    plot('VAH', s_vah, color=Color.rgb(199, 125, 255, 255), style=Line.line_dashed, linewidth=1)
+    plot('POC', s_poc, color=Color.rgb(255, 179, 0, 255), style=Line.line, linewidth=2)
+    plot('VAL', s_val, color=Color.rgb(0, 229, 255, 255), style=Line.line_dashed, linewidth=1)
+    plot('ORBHigh', s_orbh, color=Color.rgb(0, 229, 255, 220), style=Line.line_dotted, linewidth=1)
+    plot('ORBLow', s_orbl, color=Color.rgb(0, 229, 255, 220), style=Line.line_dotted, linewidth=1)
+
+    # Red & Purple Boxes (dashed borders + semi-transparent fill)
+    plot('RedTop', s_rtop, color=Color.rgb(255, 77, 109, 255), style=Line.line_dashed, linewidth=1)
+    plot('RedBot', s_rbot, color=Color.rgb(255, 77, 109, 255), style=Line.line_dashed, linewidth=1)
+    plot_fillcolor('RedBox', s_rtop, s_rbot, ~is_na(s_rtop), color=Color.rgb(255, 77, 109, 36))
+    plot('PurpTop', s_ptop, color=Color.rgb(199, 125, 255, 255), style=Line.line_dashed, linewidth=1)
+    plot('PurpBot', s_pbot, color=Color.rgb(199, 125, 255, 255), style=Line.line_dashed, linewidth=1)
+    plot_fillcolor('PurpBox', s_ptop, s_pbot, ~is_na(s_ptop), color=Color.rgb(199, 125, 255, 36))
+
+    # Flip / Shield icons & Heart / 2B / Dual-Box 2B labels
+    plot_icon('FlipBull', ~is_na(s_fb), s_fb, Shape.triangleup, color=Color.rgb(0, 230, 118, 255), size=2, offseth=0, offsetv=-5)
+    plot_icon('FlipBear', ~is_na(s_fs), s_fs, Shape.triangledown, color=Color.rgb(255, 46, 147, 255), size=2, offseth=0, offsetv=5)
+    plot_icon('ShdBull', ~is_na(s_sb), s_sb, Shape.diamond, color=Color.rgb(0, 229, 255, 255), size=2, offseth=0, offsetv=-5)
+    plot_icon('ShdBear', ~is_na(s_ss), s_ss, Shape.diamond, color=Color.rgb(224, 230, 237, 255), size=2, offseth=0, offsetv=5)
+    plot_text('HeartBull', ~is_na(s_hb), s_hb, '♥', color=Color.rgb(0, 230, 118, 255), size=2, offseth=0, offsetv=-8)
+    plot_text('HeartBear', ~is_na(s_hs), s_hs, '♥', color=Color.rgb(255, 46, 147, 255), size=2, offseth=0, offsetv=8)
+    plot_text('2BBull', ~is_na(s_2bb), s_2bb, '2B', color=Color.rgb(255, 77, 109, 255), size=2, offseth=0, offsetv=-10)
+    plot_text('2BBear', ~is_na(s_2bs), s_2bs, '2B', color=Color.rgb(255, 77, 109, 255), size=2, offseth=0, offsetv=10)
+    plot_text('Dual2BB', ~is_na(s_d2bb), s_d2bb, '雙箱2B', color=Color.rgb(199, 125, 255, 255), size=2, offseth=0, offsetv=-12)
+    plot_text('Dual2BS', ~is_na(s_d2bs), s_d2bs, '雙箱2B', color=Color.rgb(199, 125, 255, 255), size=2, offseth=0, offsetv=12)

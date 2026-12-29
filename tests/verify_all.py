@@ -20,17 +20,29 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+ALLOWED_FUTU_MODULES = {
+    "fbasic", "fdatetime", "fderivative", "ffinance",
+    "findicator", "fmath", "fquote", "fta", "ftool",
+}
+
+
 def load_futu_py_module(mock_ohlcv=None):
-    """Execute futu/hearteye_v42_py.py inside a mock Futu Desktop Python runtime."""
+    """Execute futu/hearteye_v42_py.py inside a strict mock Futu Desktop Python runtime."""
+    import types
+
     py_path = os.path.join(ROOT, "futu", "hearteye_v42_py.py")
     src = open(py_path, encoding="utf-8").read()
 
-    # Static sandbox checks first
+    # Static sandbox checks based on official Futu Python Indicator Manual
     tree = ast.parse(src, filename=py_path)
     for node in ast.walk(tree):
-        assert not isinstance(node, (ast.Import, ast.ImportFrom)), (
-            f"Futu Python sandbox forbids imports! Found: {ast.dump(node)}"
-        )
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".")[0]
+                assert root_mod in ALLOWED_FUTU_MODULES, f"Forbidden import: {alias.name}"
+        elif isinstance(node, ast.ImportFrom):
+            root_mod = (node.module or "").split(".")[0]
+            assert root_mod in ALLOWED_FUTU_MODULES, f"Forbidden from-import: {node.module}"
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id == "range":
                 raise AssertionError("Futu Python sandbox forbids range()! Use while loops.")
@@ -47,21 +59,91 @@ def load_futu_py_module(mock_ohlcv=None):
         def hex(s):
             return s
 
+        @staticmethod
+        def rgb(r, g, b, a=255):
+            return (r, g, b, a)
+
+    class MockLine:
+        line = "line"
+        line_dashed = "line_dashed"
+        line_dotted = "line_dotted"
+        circles = "circles"
+        cross = "cross"
+        histogram = "histogram"
+        histogram_line = "histogram_line"
+
+    class MockShape:
+        triangleup = "triangleup"
+        triangledown = "triangledown"
+        diamond = "diamond"
+        circle = "circle"
+        arrowup = "arrowup"
+        arrowdown = "arrowdown"
+
     class MockSeq:
         def __init__(self, vals):
-            self.values = vals
+            self.values = list(vals)
+            self.size = len(self.values)
+
+        def apply(self, fn):
+            return MockSeq([fn(v) for v in self.values])
+
+        def __invert__(self):
+            return MockSeq([not bool(v) for v in self.values])
+
+    def mock_is_na(seq):
+        assert isinstance(seq, MockSeq), "is_na() requires a Sequence"
+        return MockSeq([v is None or (isinstance(v, float) and math.isnan(v)) for v in seq.values])
+
+    def mock_plot(name, seq, **kw):
+        assert isinstance(seq, (MockSeq, float, int, bool)), f"plot({name}) must receive Sequence or scalar, got {type(seq)}"
+        plots.append(("plot", name, seq, kw))
+
+    def mock_plot_fillcolor(name, v1, v2, cond=True, **kw):
+        assert isinstance(v1, MockSeq) and isinstance(v2, MockSeq), f"plot_fillcolor({name}) requires Sequence"
+        assert isinstance(cond, (MockSeq, bool)), f"plot_fillcolor({name}) cond must be Sequence(bool) or bool"
+        plots.append(("plot_fillcolor", name, v1, kw))
+
+    def mock_plot_icon(name, cond, y, shape_type, **kw):
+        assert isinstance(cond, (MockSeq, bool)) and isinstance(y, MockSeq), f"plot_icon({name}) requires Sequence"
+        plots.append(("plot_icon", name, y, kw))
+
+    def mock_plot_text(name, cond, y, text, **kw):
+        assert isinstance(cond, (MockSeq, bool)) and isinstance(y, MockSeq), f"plot_text({name}) requires Sequence"
+        plots.append(("plot_text", name, y, kw))
 
     if mock_ohlcv is None:
-        o, h, l, c, v = [22950.0] * 30, [22960.0] * 30, [22940.0] * 30, [22950.0] * 30, [500.0] * 30
+        n_m = 30
+        o, h, l, c, v = [22950.0] * n_m, [22960.0] * n_m, [22940.0] * n_m, [22950.0] * n_m, [500.0] * n_m
+        d_vals = [29] * n_m
+        hr_vals = [9] * n_m
+        mn_vals = [15 + i for i in range(n_m)]
     else:
         o, h, l, c, v = mock_ohlcv
+        n_m = len(c)
+        d_vals = [29] * n_m
+        hr_vals = [9] * n_m
+        mn_vals = [15 + (i % 45) for i in range(n_m)]
+
+    fdt_mod = types.ModuleType("fdatetime")
+    fdt_mod.day = lambda seq=None: MockSeq(d_vals)
+    fdt_mod.hour = lambda seq=None: MockSeq(hr_vals)
+    fdt_mod.minute = lambda seq=None: MockSeq(mn_vals)
+    old_fdt = sys.modules.get("fdatetime")
+    sys.modules["fdatetime"] = fdt_mod
 
     env = {
         "__name__": "__main__",
-        "indicator": lambda short, full, overlay: indicators.append((short, full, overlay)),
+        "indicator": lambda short, full, overlay=False, remarks="": indicators.append((short, full, overlay, remarks)),
         "input_parameter": lambda name, default: (params.append((name, default)) or default),
-        "plot": lambda name, seq, **kw: plots.append((name, seq, kw)),
+        "is_na": mock_is_na,
+        "plot": mock_plot,
+        "plot_fillcolor": mock_plot_fillcolor,
+        "plot_icon": mock_plot_icon,
+        "plot_text": mock_plot_text,
         "Color": MockColor,
+        "Line": MockLine,
+        "Shape": MockShape,
         "open": lambda: MockSeq(o),
         "high": lambda: MockSeq(h),
         "low": lambda: MockSeq(l),
@@ -69,10 +151,17 @@ def load_futu_py_module(mock_ohlcv=None):
         "vol": lambda: MockSeq(v),
     }
 
-    exec(compile(tree, py_path, "exec"), env)
+    try:
+        exec(compile(tree, py_path, "exec"), env)
+    finally:
+        if old_fdt is None:
+            sys.modules.pop("fdatetime", None)
+        else:
+            sys.modules["fdatetime"] = old_fdt
+
     assert len(indicators) == 1, f"Expected 1 indicator() call, got {len(indicators)}"
     assert 1 <= len(plots) <= 50, f"Plot count out of Futu bounds: {len(plots)}"
-    for nm, _, _ in plots:
+    for _, nm, _, _ in plots:
         assert len(nm) <= 25, f"Plot name > 25 chars: {nm}"
     for pnm, _ in params:
         assert "_" not in pnm, f"Futu parameter name must not contain underscore: {pnm}"
@@ -171,7 +260,7 @@ def test_futu_mylanguage_lint() -> None:
 def test_python_engine_core_behaviors() -> None:
     env, plots = load_futu_py_module()
     compute = env["compute_hearteye_v42"]
-    assert len(plots) == 21, f"Expected 21 plots, got {len(plots)}"
+    assert len(plots) == 25, f"Expected 25 plot/fill/icon/text calls, got {len(plots)}"
 
     # A. L1-L4 & 3 line styles + reversal + shield + heart
     O, H, L, C, V = [], [], [], [], []
@@ -252,7 +341,19 @@ def test_python_engine_core_behaviors() -> None:
     r_wall = compute([22950.0] * 30, [22960.0] * 30, [22940.0] * 30, [22950.0] * 30, [500.0] * 30)
     assert r_wall["wall_status"] == "IN_ZONE" and r_wall["wall_detail"] == "AI Pivot"
 
-    print("[PASS] 3. Futu Python sandbox lint (0 imports, 0 range(), 21 plots) + behavioral tests")
+    # G. Intraday ORB (HK Futures 09:15-09:29 locks after 09:30 and resets on next day)
+    orb_o = [23000.0] * 10
+    orb_h = [23020.0, 23050.0, 23040.0, 23100.0, 23120.0, 23010.0, 23030.0, 23090.0, 23080.0, 23070.0]
+    orb_l = [22990.0, 22980.0, 22995.0, 23010.0, 23020.0, 22970.0, 22960.0, 23000.0, 23010.0, 23005.0]
+    orb_c = [23010.0] * 10
+    orb_d = [1, 1, 1, 1, 1, 2, 2, 2, 2, 2]
+    orb_hr = [9] * 10
+    orb_mn = [15, 20, 25, 30, 35, 15, 20, 30, 35, 40]
+    r_orb = compute(orb_o, orb_h, orb_l, orb_c, [500.0] * 10, cfg={"ORB_MODE": 1}, days=orb_d, hours=orb_hr, minutes=orb_mn)
+    assert r_orb["orb_high"][3] == 23050.0 and r_orb["orb_low"][3] == 22980.0, "ORB failed to lock after 09:30"
+    assert r_orb["orb_high"][7] == 23030.0 and r_orb["orb_low"][7] == 22960.0, "ORB failed to reset on next day"
+
+    print("[PASS] 3. Futu Python official API lint (fdatetime only, Sequence types, 25 plots) + behavioral tests")
 
 
 def test_ai_markdown_parser_and_spread_shift() -> None:
