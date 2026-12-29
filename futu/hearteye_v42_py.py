@@ -452,8 +452,15 @@ def compute_hearteye_v42(opens, highs, lows, closes, volumes=None, cfg=None, ai_
         'WALL_ATR_MULT': 0.5,
     }
     if cfg is not None:
-        for key_name in cfg:
-            c[key_name] = cfg[key_name]
+        cfg_keys = ['LEVEL', 'LINE_STYLE', 'USE_MOM_LOCK', 'USE_SHIELD', 'HTF_MULT', 'BOS_MODE', 'BOS_PB_MIN', 'ORB_MODE', 'STRICT_2B', 'WINDOW_2B', 'MIN_TICK', 'VA_WINDOW', 'WALL_ATR_MULT']
+        ki = 0
+        while ki < len(cfg_keys):
+            kn = cfg_keys[ki]
+            try:
+                c[kn] = cfg[kn]
+            except Exception:
+                pass
+            ki = ki + 1
 
     zones = AI_KEY_ZONES if ai_zones is None else ai_zones
     n = len(closes)

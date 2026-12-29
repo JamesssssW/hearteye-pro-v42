@@ -49,6 +49,8 @@ def load_futu_py_module(mock_ohlcv=None):
         elif isinstance(node, ast.ImportFrom):
             root_mod = (node.module or "").split(".")[0]
             assert root_mod in ALLOWED_FUTU_MODULES, f"Forbidden from-import: {node.module}"
+        if isinstance(node, ast.For):
+            raise AssertionError(f"Futu Python forbids dict/for iteration (use while loops)! Line {node.lineno}")
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name) and node.func.id == "range":
                 raise AssertionError("Futu Python sandbox forbids range()! Use while loops.")
