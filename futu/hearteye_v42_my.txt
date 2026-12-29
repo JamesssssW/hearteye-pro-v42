@@ -11,7 +11,7 @@
    7. SHOWEXT : 最小=0, 最大=1, 預設=1   (1=顯示金線/BOS/心心/Gap 0=關閉)
  -------------------------------------------------------------------------------
  設計約束：
-   - 零變數自遞歸、全常數週期、全無底線參數與變數名、兼容富途 PC + 手機 App
+   - 全單行語句（兼容富途逐行解析器）、零自遞歸、全常數週期、全無底線命名
    - 採用標準命名色（避免不同終端 RGB/BGR 十六進位字節序反轉）
 ===============================================================================}
 
@@ -118,15 +118,8 @@ FASTGOLD : IF(SHOWEXT = 1, IF(FDIR = 1, FL, FU), DRAWNULL), COLORYELLOW, LINETHI
 
 LWICK := MIN(O, C) - L;
 UWICK := H - MAX(O, C);
-RAWHB := SHOWEXT = 1 AND MAINDIR = 1 AND HTFDIR = 1 AND BLAST >= 5
-         AND LLV(L, 3) <= STRUCTLN + 0.35 * ATR14
-         AND C > O AND C > STRUCTLN AND (C > REF(H, 1) OR LWICK >= 1.2 * BODYSZ)
-         AND RSI7 > REF(RSI7, 1) AND REF(RSI7, 1) < 55 AND (C - STRUCTLN <= 1.4 * ATR14);
-
-RAWHS := SHOWEXT = 1 AND MAINDIR = -1 AND HTFDIR = -1 AND SLAST >= 5
-         AND HHV(H, 3) >= STRUCTLN - 0.35 * ATR14
-         AND C < O AND C < STRUCTLN AND (C < REF(L, 1) OR UWICK >= 1.2 * BODYSZ)
-         AND RSI7 < REF(RSI7, 1) AND REF(RSI7, 1) > 45 AND (STRUCTLN - C <= 1.4 * ATR14);
+RAWHB := SHOWEXT = 1 AND MAINDIR = 1 AND HTFDIR = 1 AND BLAST >= 5 AND LLV(L, 3) <= STRUCTLN + 0.35 * ATR14 AND C > O AND C > STRUCTLN AND (C > REF(H, 1) OR LWICK >= 1.2 * BODYSZ) AND RSI7 > REF(RSI7, 1) AND REF(RSI7, 1) < 55 AND (C - STRUCTLN <= 1.4 * ATR14);
+RAWHS := SHOWEXT = 1 AND MAINDIR = -1 AND HTFDIR = -1 AND SLAST >= 5 AND HHV(H, 3) >= STRUCTLN - 0.35 * ATR14 AND C < O AND C < STRUCTLN AND (C < REF(L, 1) OR UWICK >= 1.2 * BODYSZ) AND RSI7 < REF(RSI7, 1) AND REF(RSI7, 1) > 45 AND (STRUCTLN - C <= 1.4 * ATR14);
 
 HEARTB := IF(LEVEL = 1, FILTER(RAWHB, 5), IF(LEVEL = 2, FILTER(RAWHB, 6), IF(LEVEL = 3, FILTER(RAWHB, 8), FILTER(RAWHB, 10))));
 HEARTS := IF(LEVEL = 1, FILTER(RAWHS, 5), IF(LEVEL = 2, FILTER(RAWHS, 6), IF(LEVEL = 3, FILTER(RAWHS, 8), FILTER(RAWHS, 10))));
@@ -139,9 +132,8 @@ BOSB := VALUEWHEN(FLIPBULL, LLV(L, 8));
 BOSS := VALUEWHEN(FLIPBEAR, HHV(H, 8));
 BOSLINE : IF(SHOWEXT = 1, IF(MAINDIR = 1, BOSB, BOSS), DRAWNULL), COLORGRAY, DOTLINE;
 
-{--- 8. 開市水平 ORB (港期 09:15-09:29 / 美盤 09:30-09:44) ---}
-INORB  := IF(ORBMODE = 1, TIME >= 91500 AND TIME <= 92900,
-          IF(ORBMODE = 2, TIME >= 93000 AND TIME <= 94400, 0));
+{--- 8. 開市水平 ORB (港期 09:15-09:29 / 美盤 09:30-09:44，全單行) ---}
+INORB  := IF(ORBMODE = 1, TIME >= 91500 AND TIME <= 92900, IF(ORBMODE = 2, TIME >= 93000 AND TIME <= 94400, 0));
 ORBST  := INORB AND (REF(INORB, 1) = 0);
 ORBLEN := IF(COUNT(ORBST, 0) > 0, BARSLAST(ORBST) + 1, 1);
 PHVAL  := VALUEWHEN(INORB, HHV(H, ORBLEN));

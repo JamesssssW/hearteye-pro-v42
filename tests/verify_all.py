@@ -97,6 +97,14 @@ def test_futu_mylanguage_lint() -> None:
     # No leading-zero time literals like 091500
     assert not re.search(r"\b09\d{4}\b", no_cmt), "MyLanguage has risky leading-zero time literal"
 
+    # Every non-empty code line must be a complete single-line statement (Futu parses line-by-line)
+    for idx, line in enumerate(no_cmt.splitlines(), 1):
+        s = line.strip()
+        if not s:
+            continue
+        assert s.count("(") == s.count(")"), f"MyLanguage line {idx}: unbalanced () on single line: {s}"
+        assert s.endswith(";"), f"MyLanguage line {idx}: missing trailing semicolon: {s}"
+
     # Zero variable self-recursion
     stmts = [s.strip() for s in no_cmt.split(";") if s.strip()]
     for st in stmts:
