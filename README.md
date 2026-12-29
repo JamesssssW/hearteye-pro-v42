@@ -27,7 +27,7 @@ hearteye-pro-v42/
 - 建立警報時選擇 **「Any alert() function call」** 即可統一接收合併後的 Alert 2.0 通知。
 
 ### 2. 富途牛牛
-- **麥語言主圖版（電腦 + 手機）**：建立主圖指標，貼入 `futu/hearteye_v42_my.txt`，並於參數面板新增 7 項參數：`LEVEL`, `LINE_MOD`, `MOM_LOCK`, `SHIELD`, `ORB_MODE`, `SHOW_BOX`, `SHOW_EXT`。
+- **麥語言主圖版（電腦 + 手機）**：建立主圖指標，貼入 `futu/hearteye_v42_my.txt`，並於參數面板新增 7 項參數（全英數無底線）：`LEVEL`, `LINEMOD`, `MOMLOCK`, `SHIELD`, `ORBMODE`, `SHOWBOX`, `SHOWEXT`。
 - **Python 指標版（電腦端完全體）**：貼入 `futu/hearteye_v42_py.py`，按本地桌面端 API 對應行情序列與 `plot()` 介面；亦可在本地執行 `python3 futu/hearteye_v42_py.py` 進行回歸自檢。
 
 ## 驗收 Checklist

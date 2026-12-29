@@ -89,9 +89,10 @@ def test_futu_mylanguage_lint() -> None:
     no_cmt = re.sub(r"\{[^}]*\}", "", src)
     assert no_cmt.count("(") == no_cmt.count(")"), "MyLanguage: unbalanced ( )"
 
-    # Required 7 parameters
-    for p in ["LEVEL", "LINE_MOD", "MOM_LOCK", "SHIELD", "ORB_MODE", "SHOW_BOX", "SHOW_EXT"]:
-        assert re.search(rf"\b{p}\b", no_cmt), f"MyLanguage missing parameter {p}"
+    # Required 7 parameters (no underscores allowed in Futu Niuniu parameter names)
+    for p in ["LEVEL", "LINEMOD", "MOMLOCK", "SHIELD", "ORBMODE", "SHOWBOX", "SHOWEXT"]:
+        assert "_" not in p and re.search(rf"\b{p}\b", no_cmt), f"MyLanguage missing parameter {p}"
+    assert "_" not in no_cmt, "MyLanguage code should not contain underscores for Futu compatibility"
 
     # No leading-zero time literals like 091500
     assert not re.search(r"\b09\d{4}\b", no_cmt), "MyLanguage has risky leading-zero time literal"
